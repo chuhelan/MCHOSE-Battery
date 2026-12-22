@@ -4,6 +4,7 @@ import CryptoKit
 import IOKit.hid
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 @preconcurrency import UserNotifications
 
 // MARK: - App Entry Point
@@ -33,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var appQuitMenuItem: NSMenuItem!
     private var refreshItem: NSMenuItem!
     private var stabilityItem: NSMenuItem!
+    private var batteryHistoryItem: NSMenuItem!
     private var launchAtLoginItem: NSMenuItem!
     private var settingsItem: NSMenuItem!
     private var updatesItem: NSMenuItem!
@@ -40,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var quitItem: NSMenuItem!
     private var settingsWindow: NSWindow?
     private var stabilityWindow: NSWindow?
+    private var batteryHistoryWindow: NSWindow?
     private var updatesWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
 
@@ -93,6 +96,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         stabilityItem.image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: nil)
         menu.addItem(stabilityItem)
 
+        batteryHistoryItem = NSMenuItem(title: "", action: #selector(openBatteryHistory), keyEquivalent: "b")
+        batteryHistoryItem.target = self
+        batteryHistoryItem.image = NSImage(systemSymbolName: "chart.xyaxis.line", accessibilityDescription: nil)
+        menu.addItem(batteryHistoryItem)
+
+        menu.addItem(.separator())
+
         launchAtLoginItem = NSMenuItem(title: "", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         launchAtLoginItem.target = self
         menu.addItem(launchAtLoginItem)
@@ -142,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         updateMenuItems()
         settingsWindow?.title = model.strings.settingsWindowTitle
         stabilityWindow?.title = model.strings.stabilityWindowTitle
+        batteryHistoryWindow?.title = model.strings.batteryHistoryWindowTitle
         updatesWindow?.title = model.strings.updatesWindowTitle
     }
 
@@ -155,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func updateStatusBarButton() {
         guard let button = statusItem.button else { return }
         let titleFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        let showSignal = model.showSignalInMenuBar
+        let showSignal = model.signalDisplayMode.showInMenuBar
         let signalBars = model.signalBars
         let signalActive = model.isSignalBarActive
 
@@ -271,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         refreshItem.title = model.isScanning ? s.scanning : s.refreshNow
         refreshItem.isEnabled = !model.isScanning
         stabilityItem.title = s.stabilityMenu
+        batteryHistoryItem.title = s.batteryHistoryMenu
 
         launchAtLoginItem.isEnabled = model.canConfigureLaunchAtLogin
         launchAtLoginItem.state = model.launchAtLoginEnabled ? .on : .off
@@ -297,7 +309,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         model.scanIfStale(minInterval: 5)
         updateMenuItems()
         let headerSize = headerHostingView.fittingSize
-        headerHostingView.frame = NSRect(x: 0, y: 0, width: max(292, headerSize.width), height: headerSize.height)
+        headerHostingView.frame = NSRect(
+            x: 0,
+            y: 0,
+            width: max(model.signalDisplayMode.showInDropdown ? 296 : 278, headerSize.width),
+            height: headerSize.height
+        )
         headerHostingView.layoutSubtreeIfNeeded()
     }
 
@@ -327,6 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 rootView: SettingsView(
                     model: model,
                     onOpenStability: { [weak self] in self?.openStability() },
+                    onOpenBatteryHistory: { [weak self] in self?.openBatteryHistory() },
                     onOpenUpdates: { [weak self] in self?.openUpdates() }
                 )
             )
@@ -334,7 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             window.title = model.strings.settingsWindowTitle
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 460, height: 616))
+            window.setContentSize(NSSize(width: 460, height: 646))
             window.center()
             settingsWindow = window
         } else {
@@ -345,6 +363,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    @objc private func openBatteryHistory() {
+        if batteryHistoryWindow == nil {
+            let hostingController = NSHostingController(rootView: BatteryHistoryView(model: model))
+            let window = NSWindow(contentViewController: hostingController)
+            window.title = model.strings.batteryHistoryWindowTitle
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 500, height: 632))
+            window.center()
+            batteryHistoryWindow = window
+        } else {
+            batteryHistoryWindow?.title = model.strings.batteryHistoryWindowTitle
+        }
+        batteryHistoryWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     @objc private func openUpdates() {
         if updatesWindow == nil {
             let hostingController = NSHostingController(rootView: UpdatesView(model: model))
@@ -352,7 +387,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             window.title = model.strings.updatesWindowTitle
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 450, height: 410))
+            window.setContentSize(NSSize(width: 450, height: 420))
             window.center()
             updatesWindow = window
         } else {
@@ -372,7 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
             window.delegate = self
-            window.setContentSize(NSSize(width: 480, height: 560))
+            window.setContentSize(NSSize(width: 480, height: 620))
             window.center()
             stabilityWindow = window
         } else {
@@ -384,6 +419,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func windowWillClose(_ notification: Notification) {
         if let window = notification.object as? NSWindow, window === stabilityWindow {
+            model.cancelBurstStabilityTest()
             model.setLiveStabilityMonitoring(false)
         }
     }
@@ -486,25 +522,27 @@ private struct MenuHeaderView: View {
                 }
             }
 
-            HStack(spacing: 6) {
-                SignalBarsView(
-                    bars: model.signalBars,
-                    active: model.isSignalBarActive,
-                    tint: model.signalTintColor,
-                    barWidth: 2.2,
-                    spacing: 1.6,
-                    height: 10
-                )
-                Text(model.headerSignalLine)
-                    .font(.system(size: 11))
-                    .foregroundStyle(model.hasSignalWarning ? model.signalTintColor : .secondary)
-                    .lineLimit(1)
+            if model.signalDisplayMode.showInDropdown {
+                HStack(spacing: 6) {
+                    SignalBarsView(
+                        bars: model.signalBars,
+                        active: model.isSignalBarActive,
+                        tint: model.signalTintColor,
+                        barWidth: 2.2,
+                        spacing: 1.6,
+                        height: 10
+                    )
+                    Text(model.headerSignalLine)
+                        .font(.system(size: 11))
+                        .foregroundStyle(model.hasSignalWarning ? model.signalTintColor : .secondary)
+                        .lineLimit(1)
+                }
+                .padding(.leading, 38)
             }
-            .padding(.leading, 38)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
-        .frame(width: 292, alignment: .leading)
+        .frame(width: model.signalDisplayMode.showInDropdown ? 296 : 278, alignment: .leading)
     }
 }
 
@@ -561,18 +599,30 @@ private struct StabilityView: View {
                         Divider()
 
                         HStack(spacing: 8) {
-                            Button {
-                                model.runStabilityBurstTest()
-                            } label: {
-                                if let progress = model.burstTestProgress {
-                                    Text(s.burstTestingProgress(progress.done, progress.total))
-                                } else {
+                            if let progress = model.burstTestProgress {
+                                Button {
+                                    model.cancelBurstStabilityTest()
+                                } label: {
+                                    Label(
+                                        model.isWaitingForMouseMovement
+                                            ? s.waitingForMouseMoveProgress(progress.done, progress.total)
+                                            : s.burstTestingProgress(progress.done, progress.total),
+                                        systemImage: "stop.circle"
+                                    )
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.orange)
+                                .controlSize(.small)
+                            } else {
+                                Button {
+                                    model.runStabilityBurstTest()
+                                } label: {
                                     Label(s.quickTestButton, systemImage: "bolt.horizontal.circle")
                                 }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(model.isReceiverDisconnected)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(model.burstTestProgress != nil || model.isReceiverDisconnected)
 
                             Toggle(isOn: Binding(
                                 get: { model.liveStabilityMonitoring },
@@ -594,6 +644,22 @@ private struct StabilityView: View {
                             }
                             .controlSize(.small)
                         }
+
+                        if model.liveStabilityMonitoring && model.isWaitingForMouseMovement {
+                            HStack(spacing: 6) {
+                                Image(systemName: "computermouse")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(s.liveMonitorWaitingMouse)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Text(s.stabilityHowItWorksText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(4)
                 }
@@ -684,9 +750,10 @@ private struct StabilityView: View {
                     .padding(4)
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
         }
-        .frame(width: 480, height: 560)
+        .frame(width: 480, height: 620)
     }
 
     private func sampleColor(_ sample: LinkSample) -> Color {
@@ -874,8 +941,8 @@ private struct UpdatesView: View {
                 }
             }
         }
-        .padding(18)
-        .frame(width: 450, height: 410)
+        .padding(20)
+        .frame(width: 450, height: 420)
     }
 
     @ViewBuilder
@@ -909,11 +976,288 @@ private struct UpdatesView: View {
     }
 }
 
+// MARK: - Battery Usage & History Window
+
+private struct BatteryHistoryView: View {
+    @ObservedObject var model: BatteryModel
+
+    var body: some View {
+        let s = model.strings
+        let records = model.filteredBatteryHistory
+        let stats = model.batteryUsageStats
+
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                // Top bar: current battery + range selector
+                HStack(spacing: 12) {
+                    HStack(spacing: 8) {
+                        Image(systemName: model.batterySymbolName)
+                            .font(.system(size: 20))
+                            .foregroundStyle(model.batterySymbolColor)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(model.displayedLevel.map { "\($0)%" } ?? "—")
+                                .font(.system(size: 18, weight: .semibold))
+                                .monospacedDigit()
+                            Text(model.statusSubtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer()
+
+                    Picker("", selection: $model.selectedHistoryRange) {
+                        ForEach(BatteryHistoryRange.allCases) { range in
+                            Text(range.title(in: s.lang)).tag(range)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 210)
+                }
+
+                // 2x2 Usage Summary Tiles
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    MetricTile(
+                        title: s.historyDrainTileTitle,
+                        value: "-\(stats.totalDrained)%",
+                        detail: s.historyChargedDetail(stats.totalCharged),
+                        tint: stats.totalDrained > 0 ? .primary : .secondary
+                    )
+                    MetricTile(
+                        title: s.historyRateTileTitle,
+                        value: stats.drainRatePerHour.map { String(format: "%.1f%%/h", $0) } ?? "—",
+                        detail: stats.drainRatePerHour != nil ? s.historyRateValidDetail : s.historyCollectingDetail,
+                        tint: .secondary
+                    )
+                    MetricTile(
+                        title: s.historyEstimateTileTitle,
+                        value: model.formattedEstimatedRemaining(stats: stats),
+                        detail: model.estimateDetailText(stats: stats),
+                        tint: model.estimateTintColor(stats: stats)
+                    )
+                    MetricTile(
+                        title: s.historyLastChargeTileTitle,
+                        value: model.lastChargeValueText,
+                        detail: model.lastChargeDetailText,
+                        tint: model.lastChargeTintColor
+                    )
+                }
+
+                // Battery Curve Chart
+                GroupBox(s.historyChartTitle(records.count)) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if records.isEmpty {
+                            Text(s.historyEmptyChartHint)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 132, alignment: .center)
+                        } else {
+                            BatteryCurveChart(
+                                records: records,
+                                range: model.selectedHistoryRange,
+                                lowThreshold: model.lowBatteryThreshold
+                            )
+                            .frame(height: 128)
+
+                            HStack {
+                                Text(BatteryModel.shortDateTime(records.first!.timestamp))
+                                Spacer()
+                                if let minLvl = records.map(\.level).min(),
+                                   let maxLvl = records.map(\.level).max() {
+                                    Text(s.historyRangeMinMax(min: minLvl, max: maxLvl))
+                                }
+                                Spacer()
+                                Text(BatteryModel.shortDateTime(records.last!.timestamp))
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        }
+                    }
+                    .padding(6)
+                }
+
+                // Recent Records List
+                GroupBox(s.historyRecentRecordsTitle) {
+                    if records.isEmpty {
+                        Text(s.historyNoRecords)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 96, alignment: .center)
+                    } else {
+                        let displayItems = Array(records.reversed().prefix(80))
+                        ScrollView {
+                            LazyVStack(spacing: 4) {
+                                ForEach(Array(displayItems.enumerated()), id: \.element.id) { index, item in
+                                    let olderItem = index + 1 < displayItems.count ? displayItems[index + 1] : nil
+                                    let delta = olderItem.map { item.level - $0.level }
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(item.charging ? Color.green : (item.level <= model.lowBatteryThreshold ? Color.red : Color.accentColor))
+                                            .frame(width: 6, height: 6)
+                                        Text(BatteryModel.shortDateTime(item.timestamp))
+                                            .font(.system(size: 11.5))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary)
+                                        Text(item.charging ? s.historyStateCharging : s.historyStateDischarging)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(item.charging ? .green : .secondary)
+                                        Spacer()
+                                        if let delta, delta != 0 {
+                                            Text(delta > 0 ? "+\(delta)%" : "\(delta)%")
+                                                .font(.system(size: 11))
+                                                .monospacedDigit()
+                                                .foregroundStyle(delta > 0 ? .green : .secondary)
+                                        }
+                                        Text("\(item.level)%")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .monospacedDigit()
+                                            .frame(width: 38, alignment: .trailing)
+                                    }
+                                    .padding(.vertical, 2)
+                                    .padding(.horizontal, 6)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .frame(height: 120)
+                    }
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 16)
+            .padding(.bottom, 14)
+
+            Spacer(minLength: 0)
+
+            Divider()
+
+            // Pinned Footer Actions with proper macOS bottom margin
+            HStack(spacing: 10) {
+                Button(s.exportCSVButton) {
+                    model.exportBatteryHistoryCSV()
+                }
+                .controlSize(.regular)
+                .disabled(model.batteryHistory.isEmpty)
+
+                Spacer()
+
+                Button(s.clearHistoryButton, role: .destructive) {
+                    model.clearBatteryHistory()
+                }
+                .controlSize(.regular)
+                .disabled(model.batteryHistory.isEmpty)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 500, height: 632)
+    }
+}
+
+private struct BatteryCurveChart: View {
+    let records: [BatteryRecord]
+    let range: BatteryHistoryRange
+    let lowThreshold: Int
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let height = max(1, geo.size.height)
+            let leftPad: CGFloat = 34
+            let rightPad: CGFloat = 6
+            let topPad: CGFloat = 8
+            let bottomPad: CGFloat = 8
+            let plotW = max(1, width - leftPad - rightPad)
+            let plotH = max(1, height - topPad - bottomPad)
+
+            let startT = records.first?.timestamp.timeIntervalSince1970 ?? 0
+            let endT = max(startT + 60, records.last?.timestamp.timeIntervalSince1970 ?? (startT + 60))
+            let span = endT - startT
+
+            let points: [(pt: CGPoint, record: BatteryRecord)] = records.map { rec in
+                let xRatio: CGFloat = records.count == 1
+                    ? 0.5
+                    : CGFloat((rec.timestamp.timeIntervalSince1970 - startT) / span)
+                let yRatio = CGFloat(1.0 - Double(min(100, max(0, rec.level))) / 100.0)
+                return (
+                    CGPoint(x: leftPad + xRatio * plotW, y: topPad + yRatio * plotH),
+                    rec
+                )
+            }
+
+            ZStack(alignment: .topLeading) {
+                // Y-axis grid lines & labels (100%, 50%, 0%)
+                ForEach([100, 50, 0], id: \.self) { tick in
+                    let y = topPad + CGFloat(1.0 - Double(tick) / 100.0) * plotH
+                    Path { p in
+                        p.move(to: CGPoint(x: leftPad, y: y))
+                        p.addLine(to: CGPoint(x: leftPad + plotW, y: y))
+                    }
+                    .stroke(Color.primary.opacity(0.08), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                    Text("\(tick)%")
+                        .font(.system(size: 9))
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 28, alignment: .trailing)
+                        .position(x: 14, y: y)
+                }
+
+                // Area fill under curve
+                if points.count >= 2 {
+                    Path { p in
+                        p.move(to: CGPoint(x: points.first!.pt.x, y: topPad + plotH))
+                        for item in points {
+                            p.addLine(to: item.pt)
+                        }
+                        p.addLine(to: CGPoint(x: points.last!.pt.x, y: topPad + plotH))
+                        p.closeSubpath()
+                    }
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.accentColor.opacity(0.24), Color.accentColor.opacity(0.02)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                    // Curve line
+                    Path { p in
+                        p.move(to: points.first!.pt)
+                        for item in points.dropFirst() {
+                            p.addLine(to: item.pt)
+                        }
+                    }
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                }
+
+                // Highlight sample dots (decimated if very dense)
+                let step = max(1, points.count / 45)
+                ForEach(Array(points.enumerated()), id: \.offset) { idx, item in
+                    if idx % step == 0 || idx == points.count - 1 || item.record.charging {
+                        let dotColor: Color = item.record.charging
+                            ? .green
+                            : (item.record.level <= lowThreshold ? .red : Color.accentColor)
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: idx == points.count - 1 ? 6 : 4, height: idx == points.count - 1 ? 6 : 4)
+                            .position(item.pt)
+                    }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Native macOS Grouped Settings Window
 
 private struct SettingsView: View {
     @ObservedObject var model: BatteryModel
     var onOpenStability: () -> Void = {}
+    var onOpenBatteryHistory: () -> Void = {}
     var onOpenUpdates: () -> Void = {}
 
     var body: some View {
@@ -953,7 +1297,11 @@ private struct SettingsView: View {
                     }
                 }
 
-                Toggle(s.showSignalInMenuBarLabel, isOn: $model.showSignalInMenuBar)
+                Picker(s.signalDisplayLabel, selection: $model.signalDisplayMode) {
+                    ForEach(SignalDisplayMode.allCases) { mode in
+                        Text(mode.title(in: s.lang)).tag(mode)
+                    }
+                }
 
                 Picker(s.refreshIntervalLabel, selection: $model.refreshIntervalSeconds) {
                     Text(s.interval15s).tag(15.0)
@@ -1015,6 +1363,16 @@ private struct SettingsView: View {
                         .controlSize(.small)
                     }
                 }
+                LabeledContent(s.batteryHistorySettingLabel) {
+                    HStack(spacing: 8) {
+                        Text(s.historyRecordCountText(model.batteryHistory.count))
+                            .foregroundStyle(.secondary)
+                        Button(s.viewHistoryButton) {
+                            onOpenBatteryHistory()
+                        }
+                        .controlSize(.small)
+                    }
+                }
                 if let updated = model.lastUpdatedText {
                     LabeledContent(s.lastReadingLabel, value: updated)
                 }
@@ -1055,7 +1413,7 @@ private struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 616)
+        .frame(width: 460, height: 646)
     }
 }
 
@@ -1112,6 +1470,7 @@ struct AppStrings {
     var launchAtLoginNeedsApprovalMenu: String { tr("登录时自动打开（需在系统设置允许）", "Launch at Login (Allow in Settings)") }
     var settingsMenu: String { tr("设置…", "Settings…") }
     var stabilityMenu: String { tr("连接稳定性…", "Connection Stability…") }
+    var batteryHistoryMenu: String { tr("电量记录…", "Battery Usage…") }
     var checkUpdatesMenu: String { tr("检查更新…", "Check for Updates…") }
     func updateAvailableMenu(_ version: String) -> String {
         tr("发现新版本 \(version)…", "Update Available: \(version)…")
@@ -1122,6 +1481,7 @@ struct AppStrings {
     var revealLogMenu: String { tr("在访达中显示日志", "Reveal Diagnostics Log") }
     var settingsWindowTitle: String { tr("MCHOSE Battery 设置", "MCHOSE Battery Settings") }
     var stabilityWindowTitle: String { tr("连接稳定性与信号监测", "Connection Stability & Signal") }
+    var batteryHistoryWindowTitle: String { tr("电量记录与使用分析", "Battery Usage & History") }
     var updatesWindowTitle: String { tr("软件更新", "Software Update") }
 
     // Menu header
@@ -1141,7 +1501,7 @@ struct AppStrings {
     var languageLabel: String { tr("语言", "Language") }
     var openLoginItemsButton: String { tr("打开登录项设置", "Open Login Items") }
     var menuBarDisplayLabel: String { tr("菜单栏显示", "Menu Bar Display") }
-    var showSignalInMenuBarLabel: String { tr("菜单栏显示信号格", "Show Signal Bars in Menu Bar") }
+    var signalDisplayLabel: String { tr("连接信号显示", "Signal Display") }
     var refreshIntervalLabel: String { tr("自动刷新间隔", "Refresh Interval") }
     var interval15s: String { tr("15 秒", "15 sec") }
     var interval30s: String { tr("30 秒", "30 sec") }
@@ -1161,6 +1521,11 @@ struct AppStrings {
     var currentStatusLabel: String { tr("当前状态", "Status") }
     var signalStatusLabel: String { tr("连接信号", "Link Signal") }
     var inspectStabilityButton: String { tr("详情…", "Inspect…") }
+    var batteryHistorySettingLabel: String { tr("电量记录", "Battery History") }
+    func historyRecordCountText(_ count: Int) -> String {
+        tr("已记录 \(count) 条", "\(count) records")
+    }
+    var viewHistoryButton: String { tr("查看…", "View…") }
     var lastReadingLabel: String { tr("最近读数", "Last Reading") }
     var revealLogButton: String { tr("显示日志", "Reveal Log") }
 
@@ -1229,12 +1594,22 @@ struct AppStrings {
     func stabilityScoreBadge(_ score: Int) -> String {
         tr("稳定度 \(score)%", "Stability \(score)%")
     }
-    var quickTestButton: String { tr("快速连测 (10次)", "Quick Test (10×)") }
+    var quickTestButton: String { tr("移动连测 (10次)", "Active Test (10×)") }
     func burstTestingProgress(_ done: Int, _ total: Int) -> String {
-        tr("检测中 \(done)/\(total)…", "Testing \(done)/\(total)…")
+        tr("采样中 \(done)/\(total)（点击停止）", "Sampling \(done)/\(total) (Stop)")
+    }
+    func waitingForMouseMoveProgress(_ done: Int, _ total: Int) -> String {
+        tr("请晃动鼠标 \(done)/\(total)（点击停止）", "Move Mouse \(done)/\(total) (Stop)")
     }
     var liveMonitorButton: String { tr("开启实时监测", "Live Monitor") }
     var liveMonitorActive: String { tr("停止实时监测", "Stop Monitor") }
+    var liveMonitorWaitingMouse: String {
+        tr("鼠标已静置省电 · 晃动鼠标自动继续采样", "Mouse idle (power-saving) · Move mouse to sample")
+    }
+    var stabilityHowItWorksText: String {
+        tr("原理说明：MCHOSE 鼠标静止约 0.5 秒后会自动省电休眠（此时不响应查询，属于正常现象，不计入丢包）。请在测试期间持续轻晃鼠标，应用将测量 2.4 GHz HID 往返延迟（ms）、重传与活跃丢包率。",
+           "How it works: The mouse enters power-saving sleep ~0.5s after stopping (not counted as packet loss). Move the mouse gently during testing to measure active 2.4 GHz HID latency (ms), retries, and drops.")
+    }
     var resetStatsButton: String { tr("重置统计", "Reset") }
 
     var metricLatencyTitle: String { tr("当前响应延迟", "Response Latency") }
@@ -1261,7 +1636,7 @@ struct AppStrings {
 
     var timelineSectionTitle: String { tr("最近连接采样波形（最多 30 次）", "Recent Link Timeline (Last 30 Probes)") }
     var timelineEmptyHint: String {
-        tr("点击「快速连测」或移动鼠标时自动采样，可观测延迟波动与丢包", "Click \"Quick Test\" or move the mouse to inspect latency & drops")
+        tr("点击「移动连测」或晃动鼠标时自动采样，可观测延迟波动与活跃丢包", "Click \"Active Test\" and move your mouse gently to inspect latency & drops")
     }
     var legendNormal: String { tr("正常 (≤25ms)", "Normal (≤25ms)") }
     var legendSlow: String { tr("波动/重传", "Slow / Retry") }
@@ -1410,10 +1785,55 @@ struct AppStrings {
             return tr("安装更新失败：\(msg)", "Failed to install update: \(msg)")
         }
     }
+
+    // Battery usage & history
+    var historyDrainTileTitle: String { tr("区间消耗电量", "Period Drain") }
+    func historyChargedDetail(_ charged: Int) -> String {
+        tr("期间累计充入 +\(charged)%", "Charged +\(charged)% in period")
+    }
+    var historyRateTileTitle: String { tr("平均耗电速率", "Avg Drain Rate") }
+    var historyRateValidDetail: String { tr("基于有效放电时段估算", "Based on discharge intervals") }
+    var historyCollectingDetail: String { tr("持续使用中，采样积累中", "Collecting more discharge data") }
+    var historyEstimateTileTitle: String { tr("预估剩余续航", "Est. Remaining") }
+    var historyEstimateCharging: String { tr("正在充电", "Charging") }
+    var historyEstimateChargingDetail: String { tr("已连接充电线", "Power connected") }
+    func historyEstimateHours(_ hours: Double) -> String {
+        if hours >= 48 {
+            return tr("约 \(Int((hours / 24.0).rounded())) 天", "~\(Int((hours / 24.0).rounded())) days")
+        }
+        if hours >= 10 {
+            return tr("约 \(Int(hours.rounded())) 小时", "~\(Int(hours.rounded())) hrs")
+        }
+        return tr(String(format: "约 %.1f 小时", hours), String(format: "~%.1f hrs", hours))
+    }
+    var historyEstimateDetail: String { tr("按当前区间平均速率推算", "At current average drain rate") }
+    var historyEstimateLowDrainDetail: String { tr("耗电率极低，暂无估算", "Drain too low to estimate") }
+    var historyEstimatePendingDetail: String { tr("需至少 15 分钟放电样本", "Needs ≥15 min of drain samples") }
+    var historyLastChargeTileTitle: String { tr("最近充电记录", "Last Charge") }
+    var historyNoChargeRecorded: String { tr("暂无记录", "None") }
+    var historyNoChargeDetail: String { tr("尚未观测到充电或电量回升", "No charge session observed yet") }
+    func historyLastChargeDetail(level: Int) -> String {
+        tr("记录峰值 \(level)%", "Recorded up to \(level)%")
+    }
+    func historyChartTitle(_ count: Int) -> String {
+        tr("电量变化曲线（\(count) 个记录点）", "Battery Curve (\(count) samples)")
+    }
+    var historyEmptyChartHint: String {
+        tr("当前时间范围内暂无电量记录；连接鼠标使用后会自动按变化与间隔留存。", "No records in this range yet; readings save automatically on changes or every 15 min.")
+    }
+    func historyRangeMinMax(min: Int, max: Int) -> String {
+        tr("区间最低 \(min)% · 最高 \(max)%", "Min \(min)% · Max \(max)%")
+    }
+    var historyRecentRecordsTitle: String { tr("最近电量记录明细", "Recent Readings") }
+    var historyNoRecords: String { tr("暂无记录", "No records") }
+    var historyStateCharging: String { tr("充电中", "Charging") }
+    var historyStateDischarging: String { tr("使用中", "Discharging") }
+    var exportCSVButton: String { tr("导出 CSV…", "Export CSV…") }
+    var clearHistoryButton: String { tr("清空记录", "Clear History") }
 }
 
 private enum AppMetadata {
-    static let fallbackVersion = "1.0.1"
+    static let fallbackVersion = "1.0.2"
     static let githubURL = URL(string: "https://github.com/chuhelan/MCHOSE-Battery")!
     static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/chuhelan/MCHOSE-Battery/releases/latest")!
     static let releasesPageURL = URL(string: "https://github.com/chuhelan/MCHOSE-Battery/releases")!
@@ -1445,6 +1865,25 @@ enum MenuBarStyle: String, CaseIterable, Identifiable {
     }
 }
 
+enum SignalDisplayMode: String, CaseIterable, Identifiable {
+    case menuBarAndMenu
+    case menuOnly
+    case hidden
+
+    var id: String { rawValue }
+
+    var showInMenuBar: Bool { self == .menuBarAndMenu }
+    var showInDropdown: Bool { self != .hidden }
+
+    func title(in lang: ResolvedLanguage) -> String {
+        switch self {
+        case .menuBarAndMenu: return lang == .zhHans ? "菜单栏与下拉菜单" : "Menu Bar & Dropdown"
+        case .menuOnly: return lang == .zhHans ? "仅下拉菜单" : "Dropdown Only"
+        case .hidden: return lang == .zhHans ? "不显示" : "Off"
+        }
+    }
+}
+
 enum SignalQuality {
     case excellent
     case good
@@ -1470,6 +1909,51 @@ struct DiagnosticHint {
     let icon: String
     let color: Color
     let text: String
+}
+
+struct BatteryRecord: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let level: Int
+    let charging: Bool
+
+    init(id: UUID = UUID(), timestamp: Date, level: Int, charging: Bool) {
+        self.id = id
+        self.timestamp = timestamp
+        self.level = level
+        self.charging = charging
+    }
+}
+
+enum BatteryHistoryRange: String, CaseIterable, Identifiable {
+    case day
+    case week
+    case month
+
+    var id: String { rawValue }
+
+    var seconds: TimeInterval {
+        switch self {
+        case .day: return 24 * 3600
+        case .week: return 7 * 24 * 3600
+        case .month: return 30 * 24 * 3600
+        }
+    }
+
+    func title(in lang: ResolvedLanguage) -> String {
+        switch self {
+        case .day: return lang == .zhHans ? "24 小时" : "24h"
+        case .week: return lang == .zhHans ? "7 天" : "7d"
+        case .month: return lang == .zhHans ? "30 天" : "30d"
+        }
+    }
+}
+
+struct BatteryUsageStats {
+    let totalDrained: Int
+    let totalCharged: Int
+    let drainRatePerHour: Double?
+    let estimatedRemainingHours: Double?
 }
 
 struct GitHubReleaseAsset: Sendable, Equatable {
@@ -1569,6 +2053,7 @@ final class BatteryModel: ObservableObject {
         static let lowBatteryThreshold = "lowBatteryThreshold"
         static let menuBarStyle = "menuBarStyle"
         static let showSignalInMenuBar = "showSignalInMenuBar"
+        static let signalDisplayMode = "signalDisplayMode"
         static let appLanguage = "appLanguage"
         static let autoCheckForUpdates = "autoCheckForUpdates"
         static let autoDownloadUpdates = "autoDownloadUpdates"
@@ -1592,11 +2077,16 @@ final class BatteryModel: ObservableObject {
     @Published private(set) var sleepSampleCount = 0
     @Published private(set) var usbDisconnectCount = 0
     @Published private(set) var liveStabilityMonitoring = false
+    @Published private(set) var isWaitingForMouseMovement = false
     @Published private(set) var burstTestProgress: (done: Int, total: Int)?
 
     // Software update state
     @Published private(set) var updateState: UpdateState = .idle
     @Published private(set) var lastUpdateCheckDate: Date?
+
+    // Battery history & usage state
+    @Published private(set) var batteryHistory: [BatteryRecord] = []
+    @Published var selectedHistoryRange: BatteryHistoryRange = .day
 
     @Published var autoCheckForUpdates: Bool {
         didSet {
@@ -1646,9 +2136,9 @@ final class BatteryModel: ObservableObject {
         }
     }
 
-    @Published var showSignalInMenuBar: Bool {
+    @Published var signalDisplayMode: SignalDisplayMode {
         didSet {
-            UserDefaults.standard.set(showSignalInMenuBar, forKey: DefaultsKey.showSignalInMenuBar)
+            UserDefaults.standard.set(signalDisplayMode.rawValue, forKey: DefaultsKey.signalDisplayMode)
         }
     }
 
@@ -1657,6 +2147,7 @@ final class BatteryModel: ObservableObject {
     }
 
     private let scanner = HIDScanner()
+    private let historyStore = BatteryHistoryStore()
     private let updater = GitHubReleaseUpdater()
     private var hotplugMonitor: HIDHotplugMonitor?
     private var timer: Timer?
@@ -1667,7 +2158,6 @@ final class BatteryModel: ObservableObject {
     private var wakeObserver: NSObjectProtocol?
     private var hotplugTask: Task<Void, Never>?
     private var lastScanDate: Date?
-    private var lastSuccessfulProbeAt: Date?
     private var lastUSBRemovalAt: Date?
     private var hasSeenReceiverConnected = false
     private var lastKnownBattery: (level: Int, charging: Bool, date: Date)?
@@ -1685,12 +2175,25 @@ final class BatteryModel: ObservableObject {
         return formatter
     }()
 
+    private static let dateAndTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+
     static func shortTimestamp(_ date: Date) -> String {
         detailTimeFormatter.string(from: date)
     }
 
-    static func currentMouseIdleSeconds() -> TimeInterval {
-        let types: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+    static func shortDateTime(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
+            return timeFormatter.string(from: date)
+        }
+        return dateAndTimeFormatter.string(from: date)
+    }
+
+    static func currentMouseMovementIdleSeconds() -> TimeInterval {
+        let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
         return types.map {
             CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
         }.min() ?? .infinity
@@ -1713,10 +2216,12 @@ final class BatteryModel: ObservableObject {
         let savedStyle = defaults.string(forKey: DefaultsKey.menuBarStyle).flatMap(MenuBarStyle.init(rawValue:))
         self.menuBarStyle = savedStyle ?? .iconAndText
 
-        if defaults.object(forKey: DefaultsKey.showSignalInMenuBar) == nil {
-            self.showSignalInMenuBar = true
+        if let savedSignalMode = defaults.string(forKey: DefaultsKey.signalDisplayMode).flatMap(SignalDisplayMode.init(rawValue:)) {
+            self.signalDisplayMode = savedSignalMode
+        } else if defaults.object(forKey: DefaultsKey.showSignalInMenuBar) != nil {
+            self.signalDisplayMode = defaults.bool(forKey: DefaultsKey.showSignalInMenuBar) ? .menuBarAndMenu : .menuOnly
         } else {
-            self.showSignalInMenuBar = defaults.bool(forKey: DefaultsKey.showSignalInMenuBar)
+            self.signalDisplayMode = .menuBarAndMenu
         }
 
         let savedLang = defaults.string(forKey: DefaultsKey.appLanguage).flatMap(AppLanguage.init(rawValue:))
@@ -1738,6 +2243,7 @@ final class BatteryModel: ObservableObject {
         self.lastUpdateCheckDate = lastCheckTimestamp > 0 ? Date(timeIntervalSince1970: lastCheckTimestamp) : nil
 
         refreshLoginItemStatus()
+        loadInitialBatteryHistory()
         scan()
         rescheduleTimer()
         rescheduleUpdateTimer()
@@ -1858,13 +2364,13 @@ final class BatteryModel: ObservableObject {
         scan()
     }
 
-    func scan(logDetails: Bool = true, forceActiveCheck: Bool = false) {
+    func scan(logDetails: Bool = true) {
         guard !isScanning else { return }
         isScanning = true
         lastScanDate = Date()
         Task {
             let result = await scanner.scan(logDetails: logDetails)
-            apply(result, forceActiveCheck: forceActiveCheck)
+            _ = apply(result)
             isScanning = false
         }
     }
@@ -1874,13 +2380,30 @@ final class BatteryModel: ObservableObject {
         liveMonitorTimer?.invalidate()
         liveMonitorTimer = nil
         if enabled {
-            scan(logDetails: false, forceActiveCheck: true)
-            liveMonitorTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            isWaitingForMouseMovement = Self.currentMouseMovementIdleSeconds() >= 0.30
+            if !isWaitingForMouseMovement {
+                scan(logDetails: false)
+            }
+            liveMonitorTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                 Task { @MainActor in
-                    self?.scan(logDetails: false, forceActiveCheck: true)
+                    guard let self, self.liveStabilityMonitoring else { return }
+                    let idle = Self.currentMouseMovementIdleSeconds()
+                    self.isWaitingForMouseMovement = idle >= 0.30
+                    if idle < 0.30 {
+                        self.scan(logDetails: false)
+                    }
                 }
             }
+        } else {
+            isWaitingForMouseMovement = false
         }
+    }
+
+    func cancelBurstStabilityTest() {
+        burstTestTask?.cancel()
+        burstTestTask = nil
+        burstTestProgress = nil
+        isWaitingForMouseMovement = false
     }
 
     func runStabilityBurstTest() {
@@ -1891,22 +2414,49 @@ final class BatteryModel: ObservableObject {
         burstTestTask?.cancel()
         let total = 10
         burstTestProgress = (0, total)
+        isWaitingForMouseMovement = true
         burstTestTask = Task { [weak self] in
             guard let self else { return }
-            for index in 1...total {
-                if Task.isCancelled { break }
-                while self.isScanning {
+            var collected = 0
+            var idleWaitTicks = 0
+            let maxIdleWaitTicks = 250 // ~20s without moving mouse auto-finishes
+
+            while collected < total && !Task.isCancelled {
+                let idle = Self.currentMouseMovementIdleSeconds()
+                if idle >= 0.25 {
+                    self.isWaitingForMouseMovement = true
+                    idleWaitTicks += 1
+                    if idleWaitTicks >= maxIdleWaitTicks {
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    continue
+                }
+
+                idleWaitTicks = 0
+                self.isWaitingForMouseMovement = false
+                while self.isScanning && !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 25_000_000)
                 }
+                if Task.isCancelled { break }
+
                 self.isScanning = true
                 let result = await self.scanner.scan(logDetails: false)
-                self.apply(result, forceActiveCheck: true)
+                let recordedActive = self.apply(result)
                 self.isScanning = false
-                self.burstTestProgress = (index, total)
-                if index < total {
-                    try? await Task.sleep(nanoseconds: 180_000_000)
+
+                if result.matches.isEmpty {
+                    break
+                }
+                if recordedActive {
+                    collected += 1
+                    self.burstTestProgress = (collected, total)
+                }
+                if collected < total {
+                    try? await Task.sleep(nanoseconds: 160_000_000)
                 }
             }
+            self.isWaitingForMouseMovement = false
             self.burstTestProgress = nil
             await self.scanner.logStabilitySummary(
                 activeCount: self.activeSampleCount,
@@ -1922,7 +2472,6 @@ final class BatteryModel: ObservableObject {
         timelineSamples.removeAll()
         sleepSampleCount = 0
         usbDisconnectCount = 0
-        lastSuccessfulProbeAt = nil
     }
 
     private func handleReceiverRemoval() {
@@ -1970,13 +2519,14 @@ final class BatteryModel: ObservableObject {
         }
     }
 
-    private func apply(_ result: ScanResult, forceActiveCheck: Bool = false) {
+    @discardableResult
+    private func apply(_ result: ScanResult) -> Bool {
         if result.matches.isEmpty {
             lastKnownBattery = nil
             lastNotifiedLowLevel = false
             state = .disconnected
             deviceBadgeText = nil
-            return
+            return false
         }
 
         hasSeenReceiverConnected = true
@@ -1985,13 +2535,13 @@ final class BatteryModel: ObservableObject {
 
         switch result.probeOutcome {
         case .success(let level, let charging, let latencyMs, let attempts):
-            lastSuccessfulProbeAt = now
             lastKnownBattery = (level, charging, now)
             state = .connected(level: level, charging: charging, updatedAt: now)
             recordTimelineSample(
                 LinkSample(timestamp: now, kind: .success(latencyMs: latencyMs, attempts: attempts)),
                 isActive: true
             )
+            recordBatteryHistory(level: level, charging: charging, at: now)
             if lowBatteryAlertEnabled && level <= lowBatteryThreshold && !charging {
                 if !lastNotifiedLowLevel {
                     sendNotification(
@@ -2003,30 +2553,38 @@ final class BatteryModel: ObservableObject {
             } else {
                 lastNotifiedLowLevel = false
             }
+            return true
 
         case .echoWithoutData(let latencyMs):
-            let idleSeconds = Self.currentMouseIdleSeconds()
-            let recentlyResponded = lastSuccessfulProbeAt.map { now.timeIntervalSince($0) < 3.0 } ?? false
-            let isLikelyActiveDrop = idleSeconds < 5.0 || (forceActiveCheck && recentlyResponded)
-            if isLikelyActiveDrop {
+            // Mouse firmware puts 2.4 GHz radio into idle sleep within ~0.5s when stationary.
+            // Only count a missing response as an active drop if the cursor was actively moving right during the probe.
+            let movementIdle = Self.currentMouseMovementIdleSeconds()
+            if movementIdle < 0.35 {
                 recordTimelineSample(
                     LinkSample(timestamp: now, kind: .activeDrop(latencyMs: latencyMs)),
                     isActive: true
                 )
                 Task {
-                    await scanner.logEvent(String(format: "Active link drop detected (idle=%.1fs, probe=%.1f ms)", idleSeconds, latencyMs))
+                    await scanner.logEvent(String(format: "Active link drop detected while moving (idle=%.2fs, probe=%.1f ms)", movementIdle, latencyMs))
                 }
+                if let cached = lastKnownBattery {
+                    state = .sleeping(lastLevel: cached.level, lastCharging: cached.charging, lastUpdatedAt: cached.date)
+                } else {
+                    state = .receiverReadyNoReading
+                }
+                return true
             } else {
                 sleepSampleCount += 1
                 recordTimelineSample(
                     LinkSample(timestamp: now, kind: .sleep),
                     isActive: false
                 )
-            }
-            if let cached = lastKnownBattery {
-                state = .sleeping(lastLevel: cached.level, lastCharging: cached.charging, lastUpdatedAt: cached.date)
-            } else {
-                state = .receiverReadyNoReading
+                if let cached = lastKnownBattery {
+                    state = .sleeping(lastLevel: cached.level, lastCharging: cached.charging, lastUpdatedAt: cached.date)
+                } else {
+                    state = .receiverReadyNoReading
+                }
+                return false
             }
 
         case .error(let reason, let latencyMs):
@@ -2042,12 +2600,14 @@ final class BatteryModel: ObservableObject {
             } else {
                 state = .receiverReadyNoReading
             }
+            return true
 
         case .noDevice:
             lastKnownBattery = nil
             lastNotifiedLowLevel = false
             state = .disconnected
             deviceBadgeText = nil
+            return false
         }
     }
 
@@ -2518,6 +3078,164 @@ final class BatteryModel: ObservableObject {
 
     func revealLog() {
         NSWorkspace.shared.activateFileViewerSelecting([scanner.logURL])
+    }
+
+    // MARK: Battery Usage & History
+
+    var filteredBatteryHistory: [BatteryRecord] {
+        let cutoff = Date().addingTimeInterval(-selectedHistoryRange.seconds)
+        return batteryHistory.filter { $0.timestamp >= cutoff }
+    }
+
+    var batteryUsageStats: BatteryUsageStats {
+        let records = filteredBatteryHistory
+        var drained = 0
+        var charged = 0
+        var dischargeHours = 0.0
+
+        if records.count >= 2 {
+            for index in 1..<records.count {
+                let prev = records[index - 1]
+                let curr = records[index]
+                let dt = curr.timestamp.timeIntervalSince(prev.timestamp)
+                guard dt > 0 else { continue }
+                if !curr.charging && curr.level <= prev.level {
+                    drained += (prev.level - curr.level)
+                    if dt <= 24 * 3600 {
+                        dischargeHours += dt / 3600.0
+                    }
+                } else if curr.level > prev.level {
+                    charged += (curr.level - prev.level)
+                }
+            }
+        }
+
+        let rate: Double? = (drained >= 2 && dischargeHours >= 0.25)
+            ? (Double(drained) / dischargeHours)
+            : nil
+
+        let estHours: Double? = {
+            if case .connected(_, let charging, _) = state, charging {
+                return nil
+            }
+            guard let rate, rate > 0.05, let level = displayedLevel else {
+                return nil
+            }
+            return Double(level) / rate
+        }()
+
+        return BatteryUsageStats(
+            totalDrained: drained,
+            totalCharged: charged,
+            drainRatePerHour: rate,
+            estimatedRemainingHours: estHours
+        )
+    }
+
+    private var lastChargeEvent: (date: Date, peakLevel: Int)? {
+        guard !batteryHistory.isEmpty else { return nil }
+        for index in stride(from: batteryHistory.count - 1, through: 0, by: -1) {
+            let curr = batteryHistory[index]
+            let prev = index > 0 ? batteryHistory[index - 1] : nil
+            let jumpedUp = prev.map { curr.level - $0.level >= 3 } ?? false
+            if curr.charging || jumpedUp {
+                return (curr.timestamp, curr.level)
+            }
+        }
+        return nil
+    }
+
+    var lastChargeValueText: String {
+        guard let event = lastChargeEvent else {
+            return strings.historyNoChargeRecorded
+        }
+        return Self.shortDateTime(event.date)
+    }
+
+    var lastChargeDetailText: String {
+        guard let event = lastChargeEvent else {
+            return strings.historyNoChargeDetail
+        }
+        return strings.historyLastChargeDetail(level: event.peakLevel)
+    }
+
+    var lastChargeTintColor: Color {
+        lastChargeEvent != nil ? .green : .secondary
+    }
+
+    func formattedEstimatedRemaining(stats: BatteryUsageStats) -> String {
+        if case .connected(_, let charging, _) = state, charging {
+            return strings.historyEstimateCharging
+        }
+        guard let hours = stats.estimatedRemainingHours else {
+            return "—"
+        }
+        return strings.historyEstimateHours(hours)
+    }
+
+    func estimateDetailText(stats: BatteryUsageStats) -> String {
+        if case .connected(_, let charging, _) = state, charging {
+            return strings.historyEstimateChargingDetail
+        }
+        if stats.estimatedRemainingHours != nil {
+            return strings.historyEstimateDetail
+        }
+        if stats.drainRatePerHour != nil {
+            return strings.historyEstimateLowDrainDetail
+        }
+        return strings.historyEstimatePendingDetail
+    }
+
+    func estimateTintColor(stats: BatteryUsageStats) -> Color {
+        if case .connected(_, let charging, _) = state, charging {
+            return .green
+        }
+        guard let hours = stats.estimatedRemainingHours else {
+            return .secondary
+        }
+        return hours < 8 ? .orange : .primary
+    }
+
+    func exportBatteryHistoryCSV() {
+        let records = batteryHistory
+        guard !records.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.nameFieldStringValue = "MCHOSE-Battery-History.csv"
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            let formatter = ISO8601DateFormatter()
+            var lines = ["timestamp,level,charging"]
+            for record in records {
+                lines.append("\(formatter.string(from: record.timestamp)),\(record.level),\(record.charging)")
+            }
+            try? lines.joined(separator: "\n").data(using: .utf8)?.write(to: url, options: .atomic)
+        }
+    }
+
+    func clearBatteryHistory() {
+        batteryHistory.removeAll()
+        Task {
+            await historyStore.clear()
+        }
+    }
+
+    private func loadInitialBatteryHistory() {
+        let logURL = scanner.logURL
+        Task { [weak self] in
+            guard let self else { return }
+            let loaded = await self.historyStore.loadOrMigrate(diagnosticsLogURL: logURL)
+            self.batteryHistory = loaded
+        }
+    }
+
+    private func recordBatteryHistory(level: Int, charging: Bool, at date: Date) {
+        Task { [weak self] in
+            guard let self else { return }
+            if let updated = await self.historyStore.record(level: level, charging: charging, at: date) {
+                self.batteryHistory = updated
+            }
+        }
     }
 
     // MARK: GitHub Release Updates
@@ -3496,6 +4214,14 @@ actor HIDScanner {
     }
 
     private func append(_ line: String) {
+        let maxBytes: UInt64 = 2 * 1024 * 1024
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),
+           let size = attrs[.size] as? UInt64,
+           size > maxBytes {
+            let rotatedURL = logURL.appendingPathExtension("1")
+            try? FileManager.default.removeItem(at: rotatedURL)
+            try? FileManager.default.moveItem(at: logURL, to: rotatedURL)
+        }
         let data = (line + "\n").data(using: .utf8)!
         if FileManager.default.fileExists(atPath: logURL.path),
            let handle = try? FileHandle(forWritingTo: logURL) {
@@ -3505,5 +4231,130 @@ actor HIDScanner {
         } else {
             try? data.write(to: logURL, options: .atomic)
         }
+    }
+}
+
+// MARK: - Persistent Battery History Store
+
+actor BatteryHistoryStore {
+    private let historyURL: URL
+    private var records: [BatteryRecord] = []
+    private let retentionSeconds: TimeInterval = 30 * 24 * 3600
+    private let periodicSampleInterval: TimeInterval = 900
+    private let maxRecords = 2500
+
+    init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MCHOSE Battery", isDirectory: true)
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        historyURL = support.appendingPathComponent("battery-history.json")
+    }
+
+    func loadOrMigrate(diagnosticsLogURL: URL) -> [BatteryRecord] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if FileManager.default.fileExists(atPath: historyURL.path),
+           let data = try? Data(contentsOf: historyURL),
+           let decoded = try? decoder.decode([BatteryRecord].self, from: data) {
+            records = prune(decoded)
+            return records
+        }
+
+        let migrated = migrateFromDiagnosticsLog(at: diagnosticsLogURL)
+        records = prune(migrated)
+        if !records.isEmpty {
+            save()
+        }
+        return records
+    }
+
+    func record(level: Int, charging: Bool, at date: Date) -> [BatteryRecord]? {
+        let shouldRecord: Bool
+        if let last = records.last {
+            shouldRecord = last.level != level
+                || last.charging != charging
+                || date.timeIntervalSince(last.timestamp) >= periodicSampleInterval
+        } else {
+            shouldRecord = true
+        }
+        guard shouldRecord else { return nil }
+
+        records.append(BatteryRecord(timestamp: date, level: level, charging: charging))
+        records = prune(records)
+        save()
+        return records
+    }
+
+    func clear() {
+        records.removeAll()
+        try? FileManager.default.removeItem(at: historyURL)
+    }
+
+    private func prune(_ items: [BatteryRecord]) -> [BatteryRecord] {
+        let cutoff = Date().addingTimeInterval(-retentionSeconds)
+        var filtered = items
+            .filter { $0.timestamp >= cutoff }
+            .sorted { $0.timestamp < $1.timestamp }
+        if filtered.count > maxRecords {
+            filtered.removeFirst(filtered.count - maxRecords)
+        }
+        return filtered
+    }
+
+    private func save() {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted]
+        if let data = try? encoder.encode(records) {
+            try? data.write(to: historyURL, options: .atomic)
+        }
+    }
+
+    private func migrateFromDiagnosticsLog(at url: URL) -> [BatteryRecord] {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return []
+        }
+        let isoWithFrac = ISO8601DateFormatter()
+        isoWithFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoBasic = ISO8601DateFormatter()
+        isoBasic.formatOptions = [.withInternetDateTime]
+
+        var pendingReading: (level: Int, charging: Bool)?
+        var migrated: [BatteryRecord] = []
+
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            if line.hasPrefix("A7 Pro battery read: "),
+               let pctIndex = line.firstIndex(of: "%") {
+                let prefixLen = "A7 Pro battery read: ".count
+                let startIdx = line.index(line.startIndex, offsetBy: prefixLen)
+                if startIdx < pctIndex,
+                   let level = Int(line[startIdx..<pctIndex]),
+                   (0...100).contains(level) {
+                    let isCharging = line.contains("charging=true")
+                    pendingReading = (level, isCharging)
+                }
+            } else if line.hasPrefix("--- Scan "), line.hasSuffix(" ---"),
+                      let reading = pendingReading {
+                let tsStart = line.index(line.startIndex, offsetBy: "--- Scan ".count)
+                let tsEnd = line.index(line.endIndex, offsetBy: -" ---".count)
+                let tsString = String(line[tsStart..<tsEnd])
+                if let date = isoWithFrac.date(from: tsString) ?? isoBasic.date(from: tsString) {
+                    let shouldAppend: Bool
+                    if let last = migrated.last {
+                        shouldAppend = last.level != reading.level
+                            || last.charging != reading.charging
+                            || date.timeIntervalSince(last.timestamp) >= periodicSampleInterval
+                    } else {
+                        shouldAppend = true
+                    }
+                    if shouldAppend {
+                        migrated.append(BatteryRecord(timestamp: date, level: reading.level, charging: reading.charging))
+                    }
+                }
+                pendingReading = nil
+            }
+        }
+        return migrated
     }
 }
