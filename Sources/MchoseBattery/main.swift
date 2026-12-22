@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CryptoKit
 import IOKit.hid
 import ServiceManagement
 import SwiftUI
@@ -21,7 +22,7 @@ MainActor.assumeIsolated {
 // MARK: - App Delegate & Native Menu Bar
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private let model = BatteryModel()
     private var statusItem: NSStatusItem!
     private var menu: NSMenu!
@@ -31,11 +32,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var copyMenuItem: NSMenuItem!
     private var appQuitMenuItem: NSMenuItem!
     private var refreshItem: NSMenuItem!
+    private var stabilityItem: NSMenuItem!
     private var launchAtLoginItem: NSMenuItem!
     private var settingsItem: NSMenuItem!
+    private var updatesItem: NSMenuItem!
     private var logItem: NSMenuItem!
     private var quitItem: NSMenuItem!
     private var settingsWindow: NSWindow?
+    private var stabilityWindow: NSWindow?
+    private var updatesWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -83,6 +88,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         refreshItem.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
         menu.addItem(refreshItem)
 
+        stabilityItem = NSMenuItem(title: "", action: #selector(openStability), keyEquivalent: "d")
+        stabilityItem.target = self
+        stabilityItem.image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: nil)
+        menu.addItem(stabilityItem)
+
         launchAtLoginItem = NSMenuItem(title: "", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         launchAtLoginItem.target = self
         menu.addItem(launchAtLoginItem)
@@ -91,6 +101,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         settingsItem.target = self
         settingsItem.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         menu.addItem(settingsItem)
+
+        updatesItem = NSMenuItem(title: "", action: #selector(openUpdates), keyEquivalent: "u")
+        updatesItem.target = self
+        updatesItem.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+        menu.addItem(updatesItem)
 
         menu.addItem(.separator())
 
@@ -126,6 +141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         updateStatusBarButton()
         updateMenuItems()
         settingsWindow?.title = model.strings.settingsWindowTitle
+        stabilityWindow?.title = model.strings.stabilityWindowTitle
+        updatesWindow?.title = model.strings.updatesWindowTitle
     }
 
     private func updateMainMenuTitles() {
@@ -138,11 +155,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func updateStatusBarButton() {
         guard let button = statusItem.button else { return }
         let titleFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        let showSignal = model.showSignalInMenuBar
+        let signalBars = model.signalBars
+        let signalActive = model.isSignalBarActive
 
         switch model.menuBarStyle {
         case .iconAndText:
-            let img = NSImage(systemSymbolName: model.menuBarIconName, accessibilityDescription: "MCHOSE Battery")
-            img?.isTemplate = true
+            let img = makeMenuBarIcon(
+                symbolName: model.menuBarIconName,
+                includeSignal: showSignal,
+                signalBars: signalBars,
+                signalActive: signalActive
+            )
             button.image = img
             button.imagePosition = .imageLeading
             button.attributedTitle = NSAttributedString(
@@ -150,18 +174,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 attributes: [.font: titleFont]
             )
         case .textOnly:
-            button.image = nil
-            button.imagePosition = .noImage
+            if showSignal {
+                button.image = makeSignalBarsImage(bars: signalBars, active: signalActive)
+                button.imagePosition = .imageTrailing
+            } else {
+                button.image = nil
+                button.imagePosition = .noImage
+            }
             button.attributedTitle = NSAttributedString(
                 string: model.menuBarTextOnly,
                 attributes: [.font: titleFont]
             )
         case .iconOnly:
-            let img = NSImage(systemSymbolName: model.menuBarIconName, accessibilityDescription: "MCHOSE Battery")
-            img?.isTemplate = true
+            let img = makeMenuBarIcon(
+                symbolName: model.menuBarIconName,
+                includeSignal: showSignal,
+                signalBars: signalBars,
+                signalActive: signalActive
+            )
             button.image = img
             button.imagePosition = .imageOnly
             button.title = ""
+        }
+    }
+
+    private func makeMenuBarIcon(
+        symbolName: String,
+        includeSignal: Bool,
+        signalBars: Int,
+        signalActive: Bool
+    ) -> NSImage? {
+        guard let base = NSImage(systemSymbolName: symbolName, accessibilityDescription: "MCHOSE Battery") else {
+            return nil
+        }
+        base.isTemplate = true
+        guard includeSignal else { return base }
+
+        let signalSize = NSSize(width: 13, height: 11)
+        let gap: CGFloat = 3.5
+        let baseSize = base.size
+        let totalSize = NSSize(
+            width: ceil(baseSize.width + gap + signalSize.width),
+            height: ceil(max(baseSize.height, signalSize.height))
+        )
+
+        let combined = NSImage(size: totalSize, flipped: false) { rect in
+            let baseY = (rect.height - baseSize.height) / 2
+            base.draw(
+                in: NSRect(x: 0, y: baseY, width: baseSize.width, height: baseSize.height),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0
+            )
+            let sigOrigin = NSPoint(x: baseSize.width + gap, y: (rect.height - signalSize.height) / 2)
+            Self.drawSignalBars(
+                in: NSRect(origin: sigOrigin, size: signalSize),
+                litBars: signalBars,
+                active: signalActive
+            )
+            return true
+        }
+        combined.isTemplate = true
+        return combined
+    }
+
+    private func makeSignalBarsImage(bars: Int, active: Bool) -> NSImage {
+        let size = NSSize(width: 13, height: 11)
+        let image = NSImage(size: size, flipped: false) { rect in
+            Self.drawSignalBars(in: rect, litBars: bars, active: active)
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    private static func drawSignalBars(in rect: NSRect, litBars: Int, active: Bool) {
+        let totalBars = 4
+        let barWidth: CGFloat = 2.1
+        let spacing: CGFloat = (rect.width - CGFloat(totalBars) * barWidth) / CGFloat(totalBars - 1)
+        let heights: [CGFloat] = [0.30, 0.52, 0.76, 1.0]
+
+        for index in 0..<totalBars {
+            let x = rect.minX + CGFloat(index) * (barWidth + spacing)
+            let h = max(2.5, rect.height * heights[index])
+            let barRect = NSRect(x: x, y: rect.minY, width: barWidth, height: h)
+            let path = NSBezierPath(roundedRect: barRect, xRadius: barWidth / 2, yRadius: barWidth / 2)
+            let isLit = active && index < litBars
+            let alpha: CGFloat = isLit ? 1.0 : 0.28
+            NSColor.black.withAlphaComponent(alpha).setFill()
+            path.fill()
         }
     }
 
@@ -169,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let s = model.strings
         refreshItem.title = model.isScanning ? s.scanning : s.refreshNow
         refreshItem.isEnabled = !model.isScanning
+        stabilityItem.title = s.stabilityMenu
 
         launchAtLoginItem.isEnabled = model.canConfigureLaunchAtLogin
         launchAtLoginItem.state = model.launchAtLoginEnabled ? .on : .off
@@ -181,6 +283,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
 
         settingsItem.title = s.settingsMenu
+        updatesItem.title = model.updatesMenuItemTitle
+        updatesItem.image = NSImage(
+            systemSymbolName: model.hasAvailableUpdate ? "arrow.down.circle.fill" : "arrow.down.circle",
+            accessibilityDescription: nil
+        )
         logItem.title = s.revealLogMenu
         quitItem.title = s.quitApp
     }
@@ -189,6 +296,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         model.refreshLoginItemStatus()
         model.scanIfStale(minInterval: 5)
         updateMenuItems()
+        let headerSize = headerHostingView.fittingSize
+        headerHostingView.frame = NSRect(x: 0, y: 0, width: max(292, headerSize.width), height: headerSize.height)
         headerHostingView.layoutSubtreeIfNeeded()
     }
 
@@ -214,12 +323,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     @objc private func openSettings() {
         if settingsWindow == nil {
-            let hostingController = NSHostingController(rootView: SettingsView(model: model))
+            let hostingController = NSHostingController(
+                rootView: SettingsView(
+                    model: model,
+                    onOpenStability: { [weak self] in self?.openStability() },
+                    onOpenUpdates: { [weak self] in self?.openUpdates() }
+                )
+            )
             let window = NSWindow(contentViewController: hostingController)
             window.title = model.strings.settingsWindowTitle
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 460, height: 536))
+            window.setContentSize(NSSize(width: 460, height: 616))
             window.center()
             settingsWindow = window
         } else {
@@ -230,6 +345,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    @objc private func openUpdates() {
+        if updatesWindow == nil {
+            let hostingController = NSHostingController(rootView: UpdatesView(model: model))
+            let window = NSWindow(contentViewController: hostingController)
+            window.title = model.strings.updatesWindowTitle
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 450, height: 410))
+            window.center()
+            updatesWindow = window
+        } else {
+            updatesWindow?.title = model.strings.updatesWindowTitle
+        }
+        updatesWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        model.checkForUpdatesIfNeededForManualOpen()
+    }
+
+    @objc private func openStability() {
+        if stabilityWindow == nil {
+            let view = StabilityView(model: model)
+            let hostingController = NSHostingController(rootView: view)
+            let window = NSWindow(contentViewController: hostingController)
+            window.title = model.strings.stabilityWindowTitle
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.setContentSize(NSSize(width: 480, height: 560))
+            window.center()
+            stabilityWindow = window
+        } else {
+            stabilityWindow?.title = model.strings.stabilityWindowTitle
+        }
+        stabilityWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === stabilityWindow {
+            model.setLiveStabilityMonitoring(false)
+        }
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
@@ -237,9 +395,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     ) {
         completionHandler([.banner, .sound])
     }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let id = response.notification.request.identifier
+        if id == "mchose-update-available" {
+            Task { @MainActor [weak self] in
+                self?.openUpdates()
+            }
+        }
+        completionHandler()
+    }
 }
 
 // MARK: - Native Control Center-Style Menu Header
+
+private struct SignalBarsView: View {
+    let bars: Int
+    let active: Bool
+    let tint: Color
+    var barWidth: CGFloat = 2.5
+    var spacing: CGFloat = 2
+    var height: CGFloat = 12
+
+    var body: some View {
+        let fractions: [CGFloat] = [0.30, 0.52, 0.76, 1.0]
+        HStack(alignment: .bottom, spacing: spacing) {
+            ForEach(0..<4, id: \.self) { index in
+                let isLit = active && index < bars
+                RoundedRectangle(cornerRadius: barWidth / 2)
+                    .fill(isLit ? tint : Color.primary.opacity(0.18))
+                    .frame(width: barWidth, height: max(3, height * fractions[index]))
+            }
+        }
+        .frame(height: height, alignment: .bottom)
+    }
+}
 
 private struct MenuHeaderView: View {
     @ObservedObject var model: BatteryModel
@@ -291,6 +485,22 @@ private struct MenuHeaderView: View {
                         .foregroundStyle(.tertiary)
                 }
             }
+
+            HStack(spacing: 6) {
+                SignalBarsView(
+                    bars: model.signalBars,
+                    active: model.isSignalBarActive,
+                    tint: model.signalTintColor,
+                    barWidth: 2.2,
+                    spacing: 1.6,
+                    height: 10
+                )
+                Text(model.headerSignalLine)
+                    .font(.system(size: 11))
+                    .foregroundStyle(model.hasSignalWarning ? model.signalTintColor : .secondary)
+                    .lineLimit(1)
+            }
+            .padding(.leading, 38)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
@@ -298,10 +508,413 @@ private struct MenuHeaderView: View {
     }
 }
 
+// MARK: - Connection Stability & Signal Monitor Window
+
+private struct StabilityView: View {
+    @ObservedObject var model: BatteryModel
+
+    var body: some View {
+        let s = model.strings
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // Hero signal summary card
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 14) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 12)
+                                    .fill(model.signalTintColor.opacity(0.14))
+                                    .frame(width: 52, height: 52)
+                                SignalBarsView(
+                                    bars: model.signalBars,
+                                    active: model.isSignalBarActive,
+                                    tint: model.signalTintColor,
+                                    barWidth: 4.2,
+                                    spacing: 3,
+                                    height: 24
+                                )
+                            }
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    Text(model.signalQualityTitle)
+                                        .font(.system(size: 17, weight: .semibold))
+                                    if let score = model.stabilityScore {
+                                        Text(s.stabilityScoreBadge(score))
+                                            .font(.system(size: 11, weight: .medium))
+                                            .monospacedDigit()
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(model.signalTintColor.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(model.signalTintColor)
+                                    }
+                                }
+                                Text(model.stabilitySubtitle)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+
+                            Spacer()
+                        }
+
+                        Divider()
+
+                        HStack(spacing: 8) {
+                            Button {
+                                model.runStabilityBurstTest()
+                            } label: {
+                                if let progress = model.burstTestProgress {
+                                    Text(s.burstTestingProgress(progress.done, progress.total))
+                                } else {
+                                    Label(s.quickTestButton, systemImage: "bolt.horizontal.circle")
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(model.burstTestProgress != nil || model.isReceiverDisconnected)
+
+                            Toggle(isOn: Binding(
+                                get: { model.liveStabilityMonitoring },
+                                set: { model.setLiveStabilityMonitoring($0) }
+                            )) {
+                                Label(
+                                    model.liveStabilityMonitoring ? s.liveMonitorActive : s.liveMonitorButton,
+                                    systemImage: model.liveStabilityMonitoring ? "pause.circle" : "waveform.path.ecg"
+                                )
+                            }
+                            .toggleStyle(.button)
+                            .controlSize(.small)
+                            .disabled(model.burstTestProgress != nil || model.isReceiverDisconnected)
+
+                            Spacer()
+
+                            Button(s.resetStatsButton) {
+                                model.resetStabilityStats()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(4)
+                }
+
+                // 2x2 Key Metrics Grid
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    MetricTile(
+                        title: s.metricLatencyTitle,
+                        value: model.latestLatencyText,
+                        detail: model.latencyDetailText,
+                        tint: model.latencyTintColor
+                    )
+                    MetricTile(
+                        title: s.metricPacketLossTitle,
+                        value: model.packetLossText,
+                        detail: model.packetLossDetailText,
+                        tint: model.packetLossTintColor
+                    )
+                    MetricTile(
+                        title: s.metricUSBDropsTitle,
+                        value: s.countTimes(model.usbDisconnectCount),
+                        detail: model.usbDropsDetailText,
+                        tint: model.usbDisconnectCount > 0 ? .orange : .secondary
+                    )
+                    MetricTile(
+                        title: s.metricSamplesTitle,
+                        value: s.countTimes(model.activeSampleCount),
+                        detail: model.sleepSampleDetailText,
+                        tint: .secondary
+                    )
+                }
+
+                // Recent Sample Timeline
+                GroupBox(s.timelineSectionTitle) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if model.timelineSamples.isEmpty {
+                            Text(s.timelineEmptyHint)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 58, alignment: .center)
+                        } else {
+                            HStack(alignment: .bottom, spacing: 4) {
+                                ForEach(model.timelineSamples) { sample in
+                                    VStack(spacing: 2) {
+                                        RoundedRectangle(cornerRadius: 2)
+                                            .fill(sampleColor(sample))
+                                            .frame(height: sampleHeight(sample))
+                                    }
+                                    .frame(maxWidth: .infinity, maxHeight: 52, alignment: .bottom)
+                                    .help(sampleTooltip(sample, s: s))
+                                }
+                            }
+                            .frame(height: 54, alignment: .bottom)
+                            .padding(.top, 4)
+
+                            HStack(spacing: 12) {
+                                LegendDot(color: .green, label: s.legendNormal)
+                                LegendDot(color: .orange, label: s.legendSlow)
+                                LegendDot(color: .red, label: s.legendDrop)
+                                LegendDot(color: Color.secondary.opacity(0.45), label: s.legendSleep)
+                                Spacer()
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(4)
+                }
+
+                // Diagnosis & Troubleshooting Tips
+                GroupBox(s.diagnosisSectionTitle) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(model.diagnosticHints.enumerated()), id: \.offset) { _, hint in
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: hint.icon)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(hint.color)
+                                    .frame(width: 16, alignment: .center)
+                                    .padding(.top, 1)
+                                Text(hint.text)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+            }
+            .padding(16)
+        }
+        .frame(width: 480, height: 560)
+    }
+
+    private func sampleColor(_ sample: LinkSample) -> Color {
+        switch sample.kind {
+        case .success(let latencyMs, let attempts):
+            if latencyMs > 25 || attempts > 1 { return .orange }
+            return .green
+        case .activeDrop:
+            return .red
+        case .sleep:
+            return Color.secondary.opacity(0.4)
+        }
+    }
+
+    private func sampleHeight(_ sample: LinkSample) -> CGFloat {
+        switch sample.kind {
+        case .success(let latencyMs, _):
+            let clamped = min(max(latencyMs, 5), 80)
+            return CGFloat(10 + (clamped / 80.0) * 34)
+        case .activeDrop:
+            return 50
+        case .sleep:
+            return 8
+        }
+    }
+
+    private func sampleTooltip(_ sample: LinkSample, s: AppStrings) -> String {
+        let time = BatteryModel.shortTimestamp(sample.timestamp)
+        switch sample.kind {
+        case .success(let latencyMs, let attempts):
+            return "\(time) · \(Int(latencyMs.rounded())) ms (×\(attempts))"
+        case .activeDrop(let latencyMs):
+            return "\(time) · \(s.legendDrop) (\(Int(latencyMs.rounded())) ms)"
+        case .sleep:
+            return "\(time) · \(s.legendSleep)"
+        }
+    }
+}
+
+private struct MetricTile: View {
+    let title: String
+    let value: String
+    let detail: String
+    let tint: Color
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.system(size: 18, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(tint == .secondary ? .primary : tint)
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(4)
+        }
+    }
+}
+
+private struct LegendDot: View {
+    let color: Color
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+            Text(label)
+        }
+    }
+}
+
+// MARK: - GitHub Release Updates Window
+
+private struct UpdatesView: View {
+    @ObservedObject var model: BatteryModel
+
+    var body: some View {
+        let s = model.strings
+        VStack(alignment: .leading, spacing: 14) {
+            // App header
+            HStack(spacing: 12) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 48, height: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("MCHOSE Battery")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text(s.currentVersionText("v\(AppMetadata.version) (\(AppMetadata.buildNumber))"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            // Status card
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        statusIcon
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.updateStatusTitle)
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(model.updateStatusSubtitle)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                    }
+
+                    if case .downloading(_, let progress, let received, let total) = model.updateState {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if total > 0 {
+                                ProgressView(value: progress)
+                                Text("\(Int((progress * 100).rounded()))% · \(formatBytes(received)) / \(formatBytes(total))")
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text(formatBytes(received))
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .padding(4)
+            }
+
+            // Release notes (when release info is available)
+            if let release = model.activeReleaseInfo {
+                GroupBox(s.releaseNotesTitle(release.displayVersion)) {
+                    ScrollView {
+                        Text(release.notes.isEmpty ? s.noReleaseNotesText : release.notes)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                            .padding(4)
+                    }
+                    .frame(minHeight: 110, maxHeight: 150)
+                }
+            } else {
+                Spacer(minLength: 0)
+            }
+
+            // Auto-check toggle
+            Toggle(s.autoCheckUpdatesLabel, isOn: $model.autoCheckForUpdates)
+                .font(.system(size: 12))
+
+            // Footer buttons
+            HStack(spacing: 8) {
+                Button(s.openReleasesPageButton) {
+                    model.openGitHubReleasesPage()
+                }
+                .controlSize(.regular)
+
+                Button(s.checkAgainButton) {
+                    model.checkForUpdates(manual: true)
+                }
+                .controlSize(.regular)
+                .disabled(model.isUpdateBusy)
+
+                Spacer()
+
+                if let actionTitle = model.primaryUpdateActionTitle {
+                    Button(actionTitle) {
+                        model.performPrimaryUpdateAction()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .disabled(model.isUpdateBusy)
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 450, height: 410)
+    }
+
+    @ViewBuilder
+    private var statusIcon: some View {
+        switch model.updateState {
+        case .idle, .checking, .installing:
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 24, height: 24)
+        case .upToDate:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 22))
+                .foregroundStyle(.green)
+        case .available, .downloading, .readyToInstall:
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 22))
+                .foregroundStyle(Color.accentColor)
+        case .noReleasesYet:
+            Image(systemName: "info.circle.fill")
+                .font(.system(size: 22))
+                .foregroundStyle(.secondary)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 22))
+                .foregroundStyle(.orange)
+        }
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
 // MARK: - Native macOS Grouped Settings Window
 
 private struct SettingsView: View {
     @ObservedObject var model: BatteryModel
+    var onOpenStability: () -> Void = {}
+    var onOpenUpdates: () -> Void = {}
 
     var body: some View {
         let s = model.strings
@@ -339,6 +952,8 @@ private struct SettingsView: View {
                         Text(style.title(in: s.lang)).tag(style)
                     }
                 }
+
+                Toggle(s.showSignalInMenuBarLabel, isOn: $model.showSignalInMenuBar)
 
                 Picker(s.refreshIntervalLabel, selection: $model.refreshIntervalSeconds) {
                     Text(s.interval15s).tag(15.0)
@@ -382,6 +997,24 @@ private struct SettingsView: View {
                 LabeledContent(s.mouseModelLabel, value: "MCHOSE A7 Pro")
                 LabeledContent(s.receiverIDLabel, value: model.deviceBadgeText ?? s.disconnectedBadge)
                 LabeledContent(s.currentStatusLabel, value: model.statusSubtitle)
+                LabeledContent(s.signalStatusLabel) {
+                    HStack(spacing: 6) {
+                        SignalBarsView(
+                            bars: model.signalBars,
+                            active: model.isSignalBarActive,
+                            tint: model.signalTintColor,
+                            barWidth: 2.2,
+                            spacing: 1.6,
+                            height: 10
+                        )
+                        Text(model.headerSignalLine)
+                            .foregroundStyle(.secondary)
+                        Button(s.inspectStabilityButton) {
+                            onOpenStability()
+                        }
+                        .controlSize(.small)
+                    }
+                }
                 if let updated = model.lastUpdatedText {
                     LabeledContent(s.lastReadingLabel, value: updated)
                 }
@@ -401,13 +1034,28 @@ private struct SettingsView: View {
             }
             Section(s.aboutSection) {
                 LabeledContent(s.versionLabel, value: "v\(AppMetadata.version) (\(AppMetadata.buildNumber))")
+                Toggle(s.autoCheckUpdatesLabel, isOn: $model.autoCheckForUpdates)
+                if model.autoCheckForUpdates {
+                    Toggle(s.autoDownloadUpdatesLabel, isOn: $model.autoDownloadUpdates)
+                }
+                LabeledContent(s.updateStatusLabel) {
+                    HStack(spacing: 8) {
+                        Text(model.compactUpdateSummary)
+                            .foregroundStyle(model.hasAvailableUpdate ? Color.accentColor : .secondary)
+                            .lineLimit(1)
+                        Button(s.checkUpdatesButton) {
+                            onOpenUpdates()
+                        }
+                        .controlSize(.small)
+                    }
+                }
                 LabeledContent(s.githubRepoLabel) {
                     Link("chuhelan/MCHOSE-Battery", destination: AppMetadata.githubURL)
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 536)
+        .frame(width: 460, height: 616)
     }
 }
 
@@ -463,8 +1111,18 @@ struct AppStrings {
     var launchAtLoginRequiresApp: String { tr("登录时自动打开（需使用 .app）", "Launch at Login (Requires .app)") }
     var launchAtLoginNeedsApprovalMenu: String { tr("登录时自动打开（需在系统设置允许）", "Launch at Login (Allow in Settings)") }
     var settingsMenu: String { tr("设置…", "Settings…") }
+    var stabilityMenu: String { tr("连接稳定性…", "Connection Stability…") }
+    var checkUpdatesMenu: String { tr("检查更新…", "Check for Updates…") }
+    func updateAvailableMenu(_ version: String) -> String {
+        tr("发现新版本 \(version)…", "Update Available: \(version)…")
+    }
+    func updateReadyMenu(_ version: String) -> String {
+        tr("更新已就绪 \(version)…", "Update Ready: \(version)…")
+    }
     var revealLogMenu: String { tr("在访达中显示日志", "Reveal Diagnostics Log") }
     var settingsWindowTitle: String { tr("MCHOSE Battery 设置", "MCHOSE Battery Settings") }
+    var stabilityWindowTitle: String { tr("连接稳定性与信号监测", "Connection Stability & Signal") }
+    var updatesWindowTitle: String { tr("软件更新", "Software Update") }
 
     // Menu header
     var deviceHeader: String { tr("设备", "Device") }
@@ -483,6 +1141,7 @@ struct AppStrings {
     var languageLabel: String { tr("语言", "Language") }
     var openLoginItemsButton: String { tr("打开登录项设置", "Open Login Items") }
     var menuBarDisplayLabel: String { tr("菜单栏显示", "Menu Bar Display") }
+    var showSignalInMenuBarLabel: String { tr("菜单栏显示信号格", "Show Signal Bars in Menu Bar") }
     var refreshIntervalLabel: String { tr("自动刷新间隔", "Refresh Interval") }
     var interval15s: String { tr("15 秒", "15 sec") }
     var interval30s: String { tr("30 秒", "30 sec") }
@@ -500,11 +1159,17 @@ struct AppStrings {
     var receiverIDLabel: String { tr("接收器标识", "Receiver ID") }
     var disconnectedBadge: String { tr("未连接", "Disconnected") }
     var currentStatusLabel: String { tr("当前状态", "Status") }
+    var signalStatusLabel: String { tr("连接信号", "Link Signal") }
+    var inspectStabilityButton: String { tr("详情…", "Inspect…") }
     var lastReadingLabel: String { tr("最近读数", "Last Reading") }
     var revealLogButton: String { tr("显示日志", "Reveal Log") }
 
-    var aboutSection: String { tr("关于", "About") }
+    var aboutSection: String { tr("关于与更新", "About & Updates") }
     var versionLabel: String { tr("版本号", "Version") }
+    var autoCheckUpdatesLabel: String { tr("自动从 GitHub 检查更新", "Check GitHub Releases Automatically") }
+    var autoDownloadUpdatesLabel: String { tr("发现新版本时自动下载安装包", "Download Updates Automatically") }
+    var updateStatusLabel: String { tr("更新状态", "Updates") }
+    var checkUpdatesButton: String { tr("检查更新…", "Check Now…") }
     var githubRepoLabel: String { tr("GitHub 仓库", "GitHub Repository") }
 
     // Dynamic notes & notifications
@@ -552,11 +1217,206 @@ struct AppStrings {
         }
         return tr("低电量系统通知已就绪（测试通知）。", "Low battery notifications are ready (test notification).")
     }
+
+    // Stability & signal
+    var signalExcellent: String { tr("信号极佳", "Excellent") }
+    var signalGood: String { tr("信号良好", "Good") }
+    var signalFair: String { tr("信号波动", "Unstable") }
+    var signalPoor: String { tr("信号较差", "Poor") }
+    var signalStandby: String { tr("待机中", "Standby") }
+    var signalDisconnected: String { tr("无信号", "No Signal") }
+
+    func stabilityScoreBadge(_ score: Int) -> String {
+        tr("稳定度 \(score)%", "Stability \(score)%")
+    }
+    var quickTestButton: String { tr("快速连测 (10次)", "Quick Test (10×)") }
+    func burstTestingProgress(_ done: Int, _ total: Int) -> String {
+        tr("检测中 \(done)/\(total)…", "Testing \(done)/\(total)…")
+    }
+    var liveMonitorButton: String { tr("开启实时监测", "Live Monitor") }
+    var liveMonitorActive: String { tr("停止实时监测", "Stop Monitor") }
+    var resetStatsButton: String { tr("重置统计", "Reset") }
+
+    var metricLatencyTitle: String { tr("当前响应延迟", "Response Latency") }
+    var metricPacketLossTitle: String { tr("活跃期丢包率", "Active Packet Loss") }
+    var metricUSBDropsTitle: String { tr("接收器断连", "USB Dropouts") }
+    var metricSamplesTitle: String { tr("有效采样次数", "Active Probes") }
+
+    func countTimes(_ count: Int) -> String {
+        tr("\(count) 次", "\(count)")
+    }
+    func latencyDetail(avg: Int, jitter: Int) -> String {
+        tr("均值 \(avg) ms · 抖动 ±\(jitter) ms", "Avg \(avg) ms · Jitter ±\(jitter) ms")
+    }
+    var latencyNoData: String { tr("暂无延迟数据", "No latency samples yet") }
+    func packetLossDetail(drops: Int, total: Int) -> String {
+        tr("\(drops) / \(total) 次活跃超时", "\(drops) / \(total) active timeouts")
+    }
+    var packetLossNoData: String { tr("等待唤醒后采样", "Waiting for active probe") }
+    var usbDropsDetailHealthy: String { tr("本次运行未发生 USB 掉线", "No USB drops this session") }
+    var usbDropsDetailWarn: String { tr("检测到接收器从 USB 总线移除", "Receiver detached from USB bus") }
+    func sleepSampleDetail(_ sleepCount: Int) -> String {
+        tr("另有 \(sleepCount) 次鼠标休眠跳过", "\(sleepCount) idle sleep polls skipped")
+    }
+
+    var timelineSectionTitle: String { tr("最近连接采样波形（最多 30 次）", "Recent Link Timeline (Last 30 Probes)") }
+    var timelineEmptyHint: String {
+        tr("点击「快速连测」或移动鼠标时自动采样，可观测延迟波动与丢包", "Click \"Quick Test\" or move the mouse to inspect latency & drops")
+    }
+    var legendNormal: String { tr("正常 (≤25ms)", "Normal (≤25ms)") }
+    var legendSlow: String { tr("波动/重传", "Slow / Retry") }
+    var legendDrop: String { tr("活跃丢包", "Packet Drop") }
+    var legendSleep: String { tr("鼠标休眠", "Asleep") }
+
+    var diagnosisSectionTitle: String { tr("稳定性诊断与建议", "Diagnostics & Tips") }
+    var stabilitySubtitleDisconnected: String {
+        tr("未检测到 2.4 GHz 接收器", "2.4 GHz receiver not detected")
+    }
+    var stabilitySubtitleStandby: String {
+        tr("接收器已连接，轻移鼠标或点击「快速连测」采集信号样本", "Receiver ready; move the mouse or run Quick Test to sample")
+    }
+    func stabilitySubtitleLive(lossPct: Int, avgMs: Int?) -> String {
+        if let avgMs {
+            return tr("近 \(avgMs) ms 响应 · 活跃丢包率 \(lossPct)%", "Avg \(avgMs) ms response · \(lossPct)% active packet loss")
+        }
+        return tr("活跃丢包率 \(lossPct)%", "\(lossPct)% active packet loss")
+    }
+    var headerSignalDisconnected: String { tr("无信号 · 接收器未连接", "No signal · Receiver disconnected") }
+    var headerSignalStandby: String { tr("信号待机 · 等待活跃采样", "Signal standby · Waiting for wake") }
+    func headerSignalActive(label: String, ms: Int?, lossPct: Int) -> String {
+        if lossPct > 0 {
+            if let ms {
+                return tr("\(label) · \(ms) ms · 丢包 \(lossPct)%", "\(label) · \(ms) ms · \(lossPct)% loss")
+            }
+            return tr("\(label) · 丢包 \(lossPct)%", "\(label) · \(lossPct)% loss")
+        }
+        if let ms {
+            return tr("\(label) · \(ms) ms · 稳定", "\(label) · \(ms) ms · Stable")
+        }
+        return label
+    }
+
+    var hintDisconnected: String {
+        tr("未检测到 2.4 GHz 接收器，请检查 USB 接口、转接头或扩展坞连接。", "2.4 GHz receiver not detected. Check the USB port, adapter, or hub.")
+    }
+    func hintUSBDrops(_ count: Int) -> String {
+        tr("检测到接收器曾发生 \(count) 次 USB 断开，建议更换主板/机身直连 USB 口或排查接口松动。", "Detected \(count) USB disconnect(s). Try a direct port instead of a hub or check cable contact.")
+    }
+    func hintPacketLoss(_ pct: Int) -> String {
+        tr("检测到活跃期丢包（\(pct)%），可能导致指针卡顿/断流。建议避开 USB 3.0 邻近端口，并用延长线将接收器放在桌面靠近鼠标位置。", "Active packet loss (\(pct)%) detected, which causes cursor stutter. Avoid adjacent USB 3.0 ports and move the receiver closer via an extension cable.")
+    }
+    func hintHighLatency(_ avg: Int) -> String {
+        tr("无线响应偏慢（均值 \(avg) ms），周围可能存在 Wi-Fi 2.4 GHz 路由器、蓝牙或金属遮挡干扰。", "Elevated wireless latency (avg \(avg) ms). Nearby 2.4 GHz Wi-Fi routers, Bluetooth, or metal enclosures may cause interference.")
+    }
+    func hintLowBattery(_ level: Int) -> String {
+        tr("当前鼠标电量仅 \(level)%，低电量时无线发射功率下降或频繁节能休眠，可能加剧卡顿断连，建议及时充电。", "Battery is low (\(level)%). Low battery can trigger aggressive power-saving and link drops; charge soon.")
+    }
+    var hintSleepingOnly: String {
+        tr("鼠标当前处于休眠状态；如需排查卡顿，请轻移鼠标唤醒后点击「快速连测」。", "Mouse is currently asleep. Move it slightly and run Quick Test to measure active stability.")
+    }
+    var hintHealthy: String {
+        tr("当前 2.4 GHz 无线链路响应稳定，未检测到活跃期丢包或 USB 异常断开。", "2.4 GHz link is stable with normal latency and no active packet loss.")
+    }
+
+    // Updates
+    func currentVersionText(_ version: String) -> String {
+        tr("当前版本：\(version)", "Current version: \(version)")
+    }
+    func releaseNotesTitle(_ version: String) -> String {
+        tr("更新说明（\(version)）", "Release Notes (\(version))")
+    }
+    var noReleaseNotesText: String {
+        tr("此版本未附带更新说明。", "No release notes provided.")
+    }
+    var openReleasesPageButton: String { tr("在 GitHub 查看", "View on GitHub") }
+    var checkAgainButton: String { tr("重新检查", "Check Again") }
+    var downloadAndInstallButton: String { tr("下载并安装", "Download & Install") }
+    var installAndRelaunchButton: String { tr("安装并重启", "Install & Relaunch") }
+    var openDownloadedInstallerButton: String { tr("打开安装包", "Open Installer") }
+    var downloadUpdateButton: String { tr("下载更新", "Download Update") }
+
+    var updateCheckingTitle: String { tr("正在检查更新…", "Checking for Updates…") }
+    var updateCheckingSubtitle: String { tr("正在请求 GitHub Releases 最新版本信息", "Fetching latest release from GitHub") }
+    var updateIdleTitle: String { tr("尚未检查更新", "Update Check Ready") }
+    var updateIdleSubtitle: String { tr("点击「重新检查」从 GitHub 获取最新版本", "Click Check Again to fetch the latest GitHub release") }
+    var updateUpToDateTitle: String { tr("已是最新版本", "You're Up to Date") }
+    func updateUpToDateSubtitle(latest: String, time: String) -> String {
+        tr("GitHub 最新版本为 \(latest) · 检查于 \(time)", "Latest GitHub release is \(latest) · Checked \(time)")
+    }
+    var updateNoReleasesTitle: String { tr("暂无已发布的 Release", "No Releases Published Yet") }
+    func updateNoReleasesSubtitle(time: String) -> String {
+        tr("GitHub 仓库尚未发布任何 Release · 检查于 \(time)", "No published releases found on GitHub · Checked \(time)")
+    }
+    func updateAvailableTitle(_ version: String) -> String {
+        tr("发现新版本 \(version)", "Update Available: \(version)")
+    }
+    func updateAvailableSubtitle(assetName: String?, sizeText: String?) -> String {
+        if let assetName, let sizeText {
+            return tr("安装包：\(assetName)（\(sizeText)）", "Package: \(assetName) (\(sizeText))")
+        }
+        return tr("该版本未附带安装包，可前往 GitHub Release 页面下载", "No attached installer; open GitHub Release page to download")
+    }
+    func updateDownloadingTitle(_ version: String) -> String {
+        tr("正在下载 \(version)…", "Downloading \(version)…")
+    }
+    var updateDownloadingSubtitle: String {
+        tr("正在从 GitHub Release 下载安装包", "Downloading installer from GitHub Release")
+    }
+    func updateReadyTitle(_ version: String) -> String {
+        tr("新版本 \(version) 已准备就绪", "Update \(version) Ready to Install")
+    }
+    var updateReadySelfInstallSubtitle: String {
+        tr("点击「安装并重启」将自动替换当前应用并重新打开", "Click Install & Relaunch to replace the app and restart")
+    }
+    var updateReadyManualSubtitle: String {
+        tr("安装包已下载完成，点击「打开安装包」进行安装", "Installer downloaded; click Open Installer to install")
+    }
+    func updateInstallingTitle(_ version: String) -> String {
+        tr("正在安装 \(version)…", "Installing \(version)…")
+    }
+    var updateInstallingSubtitle: String {
+        tr("正在挂载并替换应用，完成后将自动重启", "Mounting and updating the app; it will relaunch automatically")
+    }
+    var updateFailedTitle: String { tr("更新操作未完成", "Update Could Not Complete") }
+    var updateNotificationTitle: String { tr("发现 MCHOSE Battery 新版本", "MCHOSE Battery Update Available") }
+    func updateNotificationBody(_ version: String) -> String {
+        tr("GitHub 已发布 \(version)，点击查看详情或安装更新。", "Version \(version) is available on GitHub. Click to view or install.")
+    }
+    var compactUpToDate: String { tr("已是最新", "Up to date") }
+    var compactChecking: String { tr("检查中…", "Checking…") }
+    var compactNotChecked: String { tr("未检查", "Not checked") }
+    func compactAvailable(_ version: String) -> String { tr("新版本 \(version)", "\(version) available") }
+    func compactReady(_ version: String) -> String { tr("已下载 \(version)", "\(version) ready") }
+
+    func updateErrorMessage(_ error: UpdateError) -> String {
+        switch error {
+        case .noReleasePublished:
+            return tr("GitHub 仓库暂无已发布的 Release 版本。", "No published GitHub releases yet.")
+        case .rateLimited:
+            return tr("GitHub API 请求次数受限，请稍后再试或直接打开发布页。", "GitHub API rate limit reached. Try again later or open the Releases page.")
+        case .httpError(let code):
+            return tr("请求 GitHub Releases 失败（HTTP \(code)）。", "Failed to query GitHub Releases (HTTP \(code)).")
+        case .networkError(let msg):
+            return tr("网络请求失败：\(msg)", "Network error: \(msg)")
+        case .invalidPayload:
+            return tr("无法解析 GitHub Release 返回数据。", "Could not decode GitHub Release response.")
+        case .noDownloadAsset:
+            return tr("该 Release 未附带 .dmg 或 .zip 安装包，请前往 GitHub 下载。", "No .dmg or .zip installer attached to this release; open GitHub to download.")
+        case .downloadVerificationFailed:
+            return tr("下载文件大小或 SHA-256 校验未通过，请重新下载。", "Downloaded file size or SHA-256 verification failed. Please retry.")
+        case .installPermissionFallback:
+            return tr("当前路径不支持自动覆盖，已为你打开安装包，请拖入 Applications 完成更新。", "Automatic replacement unavailable here; opened installer so you can drag to Applications.")
+        case .installFailed(let msg):
+            return tr("安装更新失败：\(msg)", "Failed to install update: \(msg)")
+        }
+    }
 }
 
 private enum AppMetadata {
-    static let fallbackVersion = "1.0.0"
+    static let fallbackVersion = "1.0.1"
     static let githubURL = URL(string: "https://github.com/chuhelan/MCHOSE-Battery")!
+    static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/chuhelan/MCHOSE-Battery/releases/latest")!
+    static let releasesPageURL = URL(string: "https://github.com/chuhelan/MCHOSE-Battery/releases")!
 
     static var version: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? fallbackVersion
@@ -585,6 +1445,105 @@ enum MenuBarStyle: String, CaseIterable, Identifiable {
     }
 }
 
+enum SignalQuality {
+    case excellent
+    case good
+    case fair
+    case poor
+    case standby
+    case disconnected
+}
+
+struct LinkSample: Identifiable {
+    enum Kind {
+        case success(latencyMs: Double, attempts: Int)
+        case activeDrop(latencyMs: Double)
+        case sleep
+    }
+
+    let id = UUID()
+    let timestamp: Date
+    let kind: Kind
+}
+
+struct DiagnosticHint {
+    let icon: String
+    let color: Color
+    let text: String
+}
+
+struct GitHubReleaseAsset: Sendable, Equatable {
+    let name: String
+    let size: Int64
+    let downloadURL: URL
+    let sha256Hex: String?
+
+    var isDMG: Bool { name.lowercased().hasSuffix(".dmg") }
+    var isZIP: Bool { name.lowercased().hasSuffix(".zip") }
+}
+
+struct ReleaseInfo: Sendable, Equatable {
+    let tagName: String
+    let displayVersion: String
+    let notes: String
+    let htmlURL: URL
+    let primaryAsset: GitHubReleaseAsset?
+}
+
+enum UpdateError: Error, Sendable, Equatable {
+    case noReleasePublished
+    case rateLimited
+    case httpError(Int)
+    case networkError(String)
+    case invalidPayload
+    case noDownloadAsset
+    case downloadVerificationFailed
+    case installPermissionFallback(URL)
+    case installFailed(String)
+}
+
+enum UpdateState: Equatable {
+    case idle
+    case checking
+    case upToDate(latestVersion: String, checkedAt: Date)
+    case noReleasesYet(checkedAt: Date)
+    case available(release: ReleaseInfo)
+    case downloading(release: ReleaseInfo, progress: Double, receivedBytes: Int64, totalBytes: Int64)
+    case readyToInstall(release: ReleaseInfo, fileURL: URL)
+    case installing(release: ReleaseInfo)
+    case failed(error: UpdateError, release: ReleaseInfo?)
+}
+
+struct SemanticVersion: Comparable {
+    let components: [Int]
+
+    init?(_ raw: String) {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+            trimmed.removeFirst()
+        }
+        if let dashIndex = trimmed.firstIndex(of: "-") {
+            trimmed = String(trimmed[..<dashIndex])
+        }
+        let parts = trimmed.split(separator: ".").map { part -> Int? in
+            let digits = part.prefix(while: { $0.isNumber })
+            return digits.isEmpty ? nil : Int(digits)
+        }
+        guard !parts.isEmpty, parts.allSatisfy({ $0 != nil }) else { return nil }
+        self.components = parts.compactMap { $0 }
+    }
+
+    static func < (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool {
+        let count = max(lhs.components.count, rhs.components.count)
+        for index in 0..<count {
+            let a = index < lhs.components.count ? lhs.components[index] : 0
+            let b = index < rhs.components.count ? rhs.components[index] : 0
+            if a != b { return a < b }
+        }
+        return false
+    }
+}
+
 @MainActor
 final class BatteryModel: ObservableObject {
     enum ConnectionState {
@@ -609,7 +1568,12 @@ final class BatteryModel: ObservableObject {
         static let lowBatteryAlertEnabled = "lowBatteryAlertEnabled"
         static let lowBatteryThreshold = "lowBatteryThreshold"
         static let menuBarStyle = "menuBarStyle"
+        static let showSignalInMenuBar = "showSignalInMenuBar"
         static let appLanguage = "appLanguage"
+        static let autoCheckForUpdates = "autoCheckForUpdates"
+        static let autoDownloadUpdates = "autoDownloadUpdates"
+        static let lastUpdateCheckAt = "lastUpdateCheckAt"
+        static let lastNotifiedUpdateTag = "lastNotifiedUpdateTag"
     }
 
     @Published private(set) var state: ConnectionState = .disconnected
@@ -621,6 +1585,31 @@ final class BatteryModel: ObservableObject {
     @Published private var notificationFeedback: NotificationFeedback?
     @Published private(set) var notificationStatusIsError = false
     @Published private(set) var notificationNeedsSettings = false
+
+    // Stability & signal state
+    @Published private(set) var activeSamples: [LinkSample] = []
+    @Published private(set) var timelineSamples: [LinkSample] = []
+    @Published private(set) var sleepSampleCount = 0
+    @Published private(set) var usbDisconnectCount = 0
+    @Published private(set) var liveStabilityMonitoring = false
+    @Published private(set) var burstTestProgress: (done: Int, total: Int)?
+
+    // Software update state
+    @Published private(set) var updateState: UpdateState = .idle
+    @Published private(set) var lastUpdateCheckDate: Date?
+
+    @Published var autoCheckForUpdates: Bool {
+        didSet {
+            UserDefaults.standard.set(autoCheckForUpdates, forKey: DefaultsKey.autoCheckForUpdates)
+            rescheduleUpdateTimer()
+        }
+    }
+
+    @Published var autoDownloadUpdates: Bool {
+        didSet {
+            UserDefaults.standard.set(autoDownloadUpdates, forKey: DefaultsKey.autoDownloadUpdates)
+        }
+    }
 
     @Published var language: AppLanguage {
         didSet {
@@ -657,16 +1646,30 @@ final class BatteryModel: ObservableObject {
         }
     }
 
+    @Published var showSignalInMenuBar: Bool {
+        didSet {
+            UserDefaults.standard.set(showSignalInMenuBar, forKey: DefaultsKey.showSignalInMenuBar)
+        }
+    }
+
     var strings: AppStrings {
         AppStrings(lang: language.resolved)
     }
 
     private let scanner = HIDScanner()
+    private let updater = GitHubReleaseUpdater()
     private var hotplugMonitor: HIDHotplugMonitor?
     private var timer: Timer?
+    private var updateCheckTimer: Timer?
+    private var updateTask: Task<Void, Never>?
+    private var liveMonitorTimer: Timer?
+    private var burstTestTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
     private var hotplugTask: Task<Void, Never>?
     private var lastScanDate: Date?
+    private var lastSuccessfulProbeAt: Date?
+    private var lastUSBRemovalAt: Date?
+    private var hasSeenReceiverConnected = false
     private var lastKnownBattery: (level: Int, charging: Bool, date: Date)?
     private var lastNotifiedLowLevel = false
 
@@ -675,6 +1678,23 @@ final class BatteryModel: ObservableObject {
         formatter.dateFormat = "HH:mm"
         return formatter
     }()
+
+    private static let detailTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    static func shortTimestamp(_ date: Date) -> String {
+        detailTimeFormatter.string(from: date)
+    }
+
+    static func currentMouseIdleSeconds() -> TimeInterval {
+        let types: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+        return types.map {
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
+        }.min() ?? .infinity
+    }
 
     init() {
         let defaults = UserDefaults.standard
@@ -693,12 +1713,35 @@ final class BatteryModel: ObservableObject {
         let savedStyle = defaults.string(forKey: DefaultsKey.menuBarStyle).flatMap(MenuBarStyle.init(rawValue:))
         self.menuBarStyle = savedStyle ?? .iconAndText
 
+        if defaults.object(forKey: DefaultsKey.showSignalInMenuBar) == nil {
+            self.showSignalInMenuBar = true
+        } else {
+            self.showSignalInMenuBar = defaults.bool(forKey: DefaultsKey.showSignalInMenuBar)
+        }
+
         let savedLang = defaults.string(forKey: DefaultsKey.appLanguage).flatMap(AppLanguage.init(rawValue:))
         self.language = savedLang ?? .system
+
+        if defaults.object(forKey: DefaultsKey.autoCheckForUpdates) == nil {
+            self.autoCheckForUpdates = true
+        } else {
+            self.autoCheckForUpdates = defaults.bool(forKey: DefaultsKey.autoCheckForUpdates)
+        }
+
+        if defaults.object(forKey: DefaultsKey.autoDownloadUpdates) == nil {
+            self.autoDownloadUpdates = true
+        } else {
+            self.autoDownloadUpdates = defaults.bool(forKey: DefaultsKey.autoDownloadUpdates)
+        }
+
+        let lastCheckTimestamp = defaults.double(forKey: DefaultsKey.lastUpdateCheckAt)
+        self.lastUpdateCheckDate = lastCheckTimestamp > 0 ? Date(timeIntervalSince1970: lastCheckTimestamp) : nil
 
         refreshLoginItemStatus()
         scan()
         rescheduleTimer()
+        rescheduleUpdateTimer()
+        scheduleInitialAutoUpdateCheck()
 
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -713,18 +1756,28 @@ final class BatteryModel: ObservableObject {
 
         let monitor = HIDHotplugMonitor(
             vendorID: HIDScanner.vendorIDValue,
-            usagePages: HIDScanner.vendorUsagePageValues
-        ) { [weak self] in
-            Task { @MainActor in
-                self?.scheduleHotplugScan()
+            usagePages: HIDScanner.vendorUsagePageValues,
+            onAttach: { [weak self] in
+                Task { @MainActor in
+                    self?.scheduleHotplugScan()
+                }
+            },
+            onRemove: { [weak self] in
+                Task { @MainActor in
+                    self?.handleReceiverRemoval()
+                }
             }
-        }
+        )
         monitor.start()
         self.hotplugMonitor = monitor
     }
 
     deinit {
         timer?.invalidate()
+        updateCheckTimer?.invalidate()
+        updateTask?.cancel()
+        liveMonitorTimer?.invalidate()
+        burstTestTask?.cancel()
         hotplugTask?.cancel()
         hotplugMonitor?.stop()
         if let wakeObserver {
@@ -805,15 +1858,87 @@ final class BatteryModel: ObservableObject {
         scan()
     }
 
-    func scan() {
+    func scan(logDetails: Bool = true, forceActiveCheck: Bool = false) {
         guard !isScanning else { return }
         isScanning = true
         lastScanDate = Date()
         Task {
-            let result = await scanner.scan()
-            apply(result)
+            let result = await scanner.scan(logDetails: logDetails)
+            apply(result, forceActiveCheck: forceActiveCheck)
             isScanning = false
         }
+    }
+
+    func setLiveStabilityMonitoring(_ enabled: Bool) {
+        liveStabilityMonitoring = enabled
+        liveMonitorTimer?.invalidate()
+        liveMonitorTimer = nil
+        if enabled {
+            scan(logDetails: false, forceActiveCheck: true)
+            liveMonitorTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    self?.scan(logDetails: false, forceActiveCheck: true)
+                }
+            }
+        }
+    }
+
+    func runStabilityBurstTest() {
+        guard burstTestProgress == nil else { return }
+        if liveStabilityMonitoring {
+            setLiveStabilityMonitoring(false)
+        }
+        burstTestTask?.cancel()
+        let total = 10
+        burstTestProgress = (0, total)
+        burstTestTask = Task { [weak self] in
+            guard let self else { return }
+            for index in 1...total {
+                if Task.isCancelled { break }
+                while self.isScanning {
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                }
+                self.isScanning = true
+                let result = await self.scanner.scan(logDetails: false)
+                self.apply(result, forceActiveCheck: true)
+                self.isScanning = false
+                self.burstTestProgress = (index, total)
+                if index < total {
+                    try? await Task.sleep(nanoseconds: 180_000_000)
+                }
+            }
+            self.burstTestProgress = nil
+            await self.scanner.logStabilitySummary(
+                activeCount: self.activeSampleCount,
+                lossPct: self.packetLossPercent ?? 0,
+                avgLatencyMs: self.averageLatencyMs,
+                usbDrops: self.usbDisconnectCount
+            )
+        }
+    }
+
+    func resetStabilityStats() {
+        activeSamples.removeAll()
+        timelineSamples.removeAll()
+        sleepSampleCount = 0
+        usbDisconnectCount = 0
+        lastSuccessfulProbeAt = nil
+    }
+
+    private func handleReceiverRemoval() {
+        let now = Date()
+        if let lastUSBRemovalAt, now.timeIntervalSince(lastUSBRemovalAt) < 1.0 {
+            scheduleHotplugScan()
+            return
+        }
+        lastUSBRemovalAt = now
+        if hasSeenReceiverConnected {
+            usbDisconnectCount += 1
+            Task {
+                await scanner.logEvent("USB receiver removed/disconnected (session drops=\(usbDisconnectCount))")
+            }
+        }
+        scheduleHotplugScan()
     }
 
     private func scheduleHotplugScan() {
@@ -832,7 +1957,20 @@ final class BatteryModel: ObservableObject {
         }
     }
 
-    private func apply(_ result: ScanResult) {
+    private func recordTimelineSample(_ sample: LinkSample, isActive: Bool) {
+        timelineSamples.append(sample)
+        if timelineSamples.count > 30 {
+            timelineSamples.removeFirst(timelineSamples.count - 30)
+        }
+        if isActive {
+            activeSamples.append(sample)
+            if activeSamples.count > 30 {
+                activeSamples.removeFirst(activeSamples.count - 30)
+            }
+        }
+    }
+
+    private func apply(_ result: ScanResult, forceActiveCheck: Bool = false) {
         if result.matches.isEmpty {
             lastKnownBattery = nil
             lastNotifiedLowLevel = false
@@ -841,13 +1979,20 @@ final class BatteryModel: ObservableObject {
             return
         }
 
+        hasSeenReceiverConnected = true
         deviceBadgeText = result.shortDeviceID
+        let now = Date()
 
-        if let level = result.batteryLevel {
-            let now = Date()
-            lastKnownBattery = (level, result.charging, now)
-            state = .connected(level: level, charging: result.charging, updatedAt: now)
-            if lowBatteryAlertEnabled && level <= lowBatteryThreshold && !result.charging {
+        switch result.probeOutcome {
+        case .success(let level, let charging, let latencyMs, let attempts):
+            lastSuccessfulProbeAt = now
+            lastKnownBattery = (level, charging, now)
+            state = .connected(level: level, charging: charging, updatedAt: now)
+            recordTimelineSample(
+                LinkSample(timestamp: now, kind: .success(latencyMs: latencyMs, attempts: attempts)),
+                isActive: true
+            )
+            if lowBatteryAlertEnabled && level <= lowBatteryThreshold && !charging {
                 if !lastNotifiedLowLevel {
                     sendNotification(
                         title: strings.lowBatteryTitle,
@@ -858,11 +2003,296 @@ final class BatteryModel: ObservableObject {
             } else {
                 lastNotifiedLowLevel = false
             }
-        } else if let cached = lastKnownBattery {
-            state = .sleeping(lastLevel: cached.level, lastCharging: cached.charging, lastUpdatedAt: cached.date)
-        } else {
-            state = .receiverReadyNoReading
+
+        case .echoWithoutData(let latencyMs):
+            let idleSeconds = Self.currentMouseIdleSeconds()
+            let recentlyResponded = lastSuccessfulProbeAt.map { now.timeIntervalSince($0) < 3.0 } ?? false
+            let isLikelyActiveDrop = idleSeconds < 5.0 || (forceActiveCheck && recentlyResponded)
+            if isLikelyActiveDrop {
+                recordTimelineSample(
+                    LinkSample(timestamp: now, kind: .activeDrop(latencyMs: latencyMs)),
+                    isActive: true
+                )
+                Task {
+                    await scanner.logEvent(String(format: "Active link drop detected (idle=%.1fs, probe=%.1f ms)", idleSeconds, latencyMs))
+                }
+            } else {
+                sleepSampleCount += 1
+                recordTimelineSample(
+                    LinkSample(timestamp: now, kind: .sleep),
+                    isActive: false
+                )
+            }
+            if let cached = lastKnownBattery {
+                state = .sleeping(lastLevel: cached.level, lastCharging: cached.charging, lastUpdatedAt: cached.date)
+            } else {
+                state = .receiverReadyNoReading
+            }
+
+        case .error(let reason, let latencyMs):
+            recordTimelineSample(
+                LinkSample(timestamp: now, kind: .activeDrop(latencyMs: latencyMs)),
+                isActive: true
+            )
+            Task {
+                await scanner.logEvent("Probe error: \(reason)")
+            }
+            if let cached = lastKnownBattery {
+                state = .sleeping(lastLevel: cached.level, lastCharging: cached.charging, lastUpdatedAt: cached.date)
+            } else {
+                state = .receiverReadyNoReading
+            }
+
+        case .noDevice:
+            lastKnownBattery = nil
+            lastNotifiedLowLevel = false
+            state = .disconnected
+            deviceBadgeText = nil
         }
+    }
+
+    // MARK: Stability & Signal Metrics
+
+    var isReceiverDisconnected: Bool {
+        if case .disconnected = state { return true }
+        return false
+    }
+
+    private var recentActiveWindow: [LinkSample] {
+        Array(activeSamples.suffix(20))
+    }
+
+    var activeSampleCount: Int {
+        activeSamples.count
+    }
+
+    var latestLatencyMs: Double? {
+        for sample in activeSamples.reversed() {
+            if case .success(let ms, _) = sample.kind {
+                return ms
+            }
+        }
+        return nil
+    }
+
+    var averageLatencyMs: Double? {
+        let values = recentActiveWindow.compactMap { sample -> Double? in
+            if case .success(let ms, _) = sample.kind { return ms }
+            return nil
+        }
+        guard !values.isEmpty else { return nil }
+        return values.reduce(0, +) / Double(values.count)
+    }
+
+    var jitterMs: Double? {
+        let values = recentActiveWindow.compactMap { sample -> Double? in
+            if case .success(let ms, _) = sample.kind { return ms }
+            return nil
+        }
+        guard values.count >= 2 else { return nil }
+        let avg = values.reduce(0, +) / Double(values.count)
+        let meanAbsDev = values.map { abs($0 - avg) }.reduce(0, +) / Double(values.count)
+        return meanAbsDev
+    }
+
+    var activeDropCount: Int {
+        recentActiveWindow.reduce(0) { count, sample in
+            if case .activeDrop = sample.kind { return count + 1 }
+            return count
+        }
+    }
+
+    var packetLossPercent: Int? {
+        let total = recentActiveWindow.count
+        guard total > 0 else { return nil }
+        return Int(((Double(activeDropCount) / Double(total)) * 100.0).rounded())
+    }
+
+    var stabilityScore: Int? {
+        guard !isReceiverDisconnected else { return 0 }
+        let window = recentActiveWindow
+        guard !window.isEmpty else { return nil }
+
+        let total = Double(window.count)
+        let drops = Double(activeDropCount)
+        let lossRate = drops / total
+        let retries = Double(window.reduce(0) { acc, s in
+            if case .success(_, let attempts) = s.kind, attempts > 1 { return acc + 1 }
+            return acc
+        })
+
+        var score = 100.0
+        score -= lossRate * 140.0
+        if let avg = averageLatencyMs, avg > 20.0 {
+            score -= min(25.0, (avg - 20.0) * 0.5)
+        }
+        if let jitter = jitterMs, jitter > 8.0 {
+            score -= min(15.0, (jitter - 8.0) * 0.8)
+        }
+        score -= min(10.0, (retries / total) * 20.0)
+        return max(0, min(100, Int(score.rounded())))
+    }
+
+    var signalQuality: SignalQuality {
+        if isReceiverDisconnected { return .disconnected }
+        guard let score = stabilityScore else { return .standby }
+
+        let tail = activeSamples.suffix(2)
+        let consecutiveDrops = tail.count == 2 && tail.allSatisfy {
+            if case .activeDrop = $0.kind { return true }
+            return false
+        }
+        if consecutiveDrops { return .poor }
+
+        let latestDropped: Bool = {
+            if case .activeDrop = activeSamples.last?.kind { return true }
+            return false
+        }()
+
+        if score >= 85 && !latestDropped { return .excellent }
+        if score >= 65 { return latestDropped ? .fair : .good }
+        if score >= 40 { return .fair }
+        return .poor
+    }
+
+    var signalBars: Int {
+        switch signalQuality {
+        case .excellent: return 4
+        case .good: return 3
+        case .fair: return 2
+        case .poor: return 1
+        case .standby, .disconnected: return 0
+        }
+    }
+
+    var isSignalBarActive: Bool {
+        signalBars > 0
+    }
+
+    var hasSignalWarning: Bool {
+        switch signalQuality {
+        case .fair, .poor, .disconnected: return true
+        case .excellent, .good, .standby: return false
+        }
+    }
+
+    var signalTintColor: Color {
+        switch signalQuality {
+        case .excellent, .good: return .green
+        case .fair: return .orange
+        case .poor: return .red
+        case .standby, .disconnected: return .secondary
+        }
+    }
+
+    var signalQualityTitle: String {
+        switch signalQuality {
+        case .excellent: return strings.signalExcellent
+        case .good: return strings.signalGood
+        case .fair: return strings.signalFair
+        case .poor: return strings.signalPoor
+        case .standby: return strings.signalStandby
+        case .disconnected: return strings.signalDisconnected
+        }
+    }
+
+    var headerSignalLine: String {
+        switch signalQuality {
+        case .disconnected:
+            return strings.headerSignalDisconnected
+        case .standby:
+            return strings.headerSignalStandby
+        case .excellent, .good, .fair, .poor:
+            let ms = latestLatencyMs.map { Int($0.rounded()) }
+            return strings.headerSignalActive(
+                label: signalQualityTitle,
+                ms: ms,
+                lossPct: packetLossPercent ?? 0
+            )
+        }
+    }
+
+    var stabilitySubtitle: String {
+        switch signalQuality {
+        case .disconnected:
+            return strings.stabilitySubtitleDisconnected
+        case .standby:
+            return strings.stabilitySubtitleStandby
+        case .excellent, .good, .fair, .poor:
+            let avg = averageLatencyMs.map { Int($0.rounded()) }
+            return strings.stabilitySubtitleLive(lossPct: packetLossPercent ?? 0, avgMs: avg)
+        }
+    }
+
+    var latestLatencyText: String {
+        guard let ms = latestLatencyMs else { return "—" }
+        return "\(Int(ms.rounded())) ms"
+    }
+
+    var latencyDetailText: String {
+        guard let avg = averageLatencyMs else { return strings.latencyNoData }
+        let jitter = Int((jitterMs ?? 0).rounded())
+        return strings.latencyDetail(avg: Int(avg.rounded()), jitter: jitter)
+    }
+
+    var latencyTintColor: Color {
+        guard let ms = averageLatencyMs else { return .secondary }
+        if ms > 35 { return .red }
+        if ms > 22 { return .orange }
+        return .green
+    }
+
+    var packetLossText: String {
+        guard let pct = packetLossPercent else { return "—" }
+        return "\(pct)%"
+    }
+
+    var packetLossDetailText: String {
+        let total = recentActiveWindow.count
+        guard total > 0 else { return strings.packetLossNoData }
+        return strings.packetLossDetail(drops: activeDropCount, total: total)
+    }
+
+    var packetLossTintColor: Color {
+        guard let pct = packetLossPercent else { return .secondary }
+        if pct >= 15 { return .red }
+        if pct > 0 { return .orange }
+        return .green
+    }
+
+    var usbDropsDetailText: String {
+        usbDisconnectCount > 0 ? strings.usbDropsDetailWarn : strings.usbDropsDetailHealthy
+    }
+
+    var sleepSampleDetailText: String {
+        strings.sleepSampleDetail(sleepSampleCount)
+    }
+
+    var diagnosticHints: [DiagnosticHint] {
+        var hints: [DiagnosticHint] = []
+        if isReceiverDisconnected {
+            hints.append(DiagnosticHint(icon: "cable.connector.slash", color: .red, text: strings.hintDisconnected))
+            return hints
+        }
+        if usbDisconnectCount > 0 {
+            hints.append(DiagnosticHint(icon: "exclamationmark.triangle.fill", color: .orange, text: strings.hintUSBDrops(usbDisconnectCount)))
+        }
+        if let loss = packetLossPercent, loss > 5 {
+            hints.append(DiagnosticHint(icon: "wifi.exclamationmark", color: loss >= 15 ? .red : .orange, text: strings.hintPacketLoss(loss)))
+        }
+        if let avg = averageLatencyMs, avg >= 25 {
+            hints.append(DiagnosticHint(icon: "waveform.path.ecg", color: .orange, text: strings.hintHighLatency(Int(avg.rounded()))))
+        }
+        if let level = displayedLevel, level <= 15 {
+            hints.append(DiagnosticHint(icon: "battery.25", color: .orange, text: strings.hintLowBattery(level)))
+        }
+        if activeSamples.isEmpty && sleepSampleCount > 0 {
+            hints.append(DiagnosticHint(icon: "moon.zzz", color: .secondary, text: strings.hintSleepingOnly))
+        }
+        if hints.isEmpty {
+            hints.append(DiagnosticHint(icon: "checkmark.shield.fill", color: .green, text: strings.hintHealthy))
+        }
+        return hints
     }
 
     var displayedLevel: Int? {
@@ -1089,6 +2519,688 @@ final class BatteryModel: ObservableObject {
     func revealLog() {
         NSWorkspace.shared.activateFileViewerSelecting([scanner.logURL])
     }
+
+    // MARK: GitHub Release Updates
+
+    var canSelfReplaceCurrentApp: Bool {
+        let appURL = Bundle.main.bundleURL
+        guard appURL.pathExtension == "app",
+              !appURL.path.hasPrefix("/Volumes/") else {
+            return false
+        }
+        return FileManager.default.isWritableFile(atPath: appURL.deletingLastPathComponent().path)
+    }
+
+    var isUpdateBusy: Bool {
+        switch updateState {
+        case .checking, .downloading, .installing:
+            return true
+        case .idle, .upToDate, .noReleasesYet, .available, .readyToInstall, .failed:
+            return false
+        }
+    }
+
+    var hasAvailableUpdate: Bool {
+        switch updateState {
+        case .available, .downloading, .readyToInstall, .installing:
+            return true
+        case .idle, .checking, .upToDate, .noReleasesYet, .failed:
+            return false
+        }
+    }
+
+    var activeReleaseInfo: ReleaseInfo? {
+        switch updateState {
+        case .available(let release),
+             .downloading(let release, _, _, _),
+             .readyToInstall(let release, _),
+             .installing(let release):
+            return release
+        case .failed(_, let release):
+            return release
+        case .idle, .checking, .upToDate, .noReleasesYet:
+            return nil
+        }
+    }
+
+    var updatesMenuItemTitle: String {
+        switch updateState {
+        case .available(let release), .downloading(let release, _, _, _):
+            return strings.updateAvailableMenu(release.displayVersion)
+        case .readyToInstall(let release, _), .installing(let release):
+            return strings.updateReadyMenu(release.displayVersion)
+        case .idle, .checking, .upToDate, .noReleasesYet, .failed:
+            return strings.checkUpdatesMenu
+        }
+    }
+
+    var compactUpdateSummary: String {
+        switch updateState {
+        case .checking:
+            return strings.compactChecking
+        case .upToDate:
+            return strings.compactUpToDate
+        case .available(let release), .downloading(let release, _, _, _):
+            return strings.compactAvailable(release.displayVersion)
+        case .readyToInstall(let release, _), .installing(let release):
+            return strings.compactReady(release.displayVersion)
+        case .noReleasesYet, .idle, .failed:
+            return strings.compactNotChecked
+        }
+    }
+
+    var updateStatusTitle: String {
+        switch updateState {
+        case .idle:
+            return strings.updateIdleTitle
+        case .checking:
+            return strings.updateCheckingTitle
+        case .upToDate:
+            return strings.updateUpToDateTitle
+        case .noReleasesYet:
+            return strings.updateNoReleasesTitle
+        case .available(let release):
+            return strings.updateAvailableTitle(release.displayVersion)
+        case .downloading(let release, _, _, _):
+            return strings.updateDownloadingTitle(release.displayVersion)
+        case .readyToInstall(let release, _):
+            return strings.updateReadyTitle(release.displayVersion)
+        case .installing(let release):
+            return strings.updateInstallingTitle(release.displayVersion)
+        case .failed:
+            return strings.updateFailedTitle
+        }
+    }
+
+    var updateStatusSubtitle: String {
+        switch updateState {
+        case .idle:
+            return strings.updateIdleSubtitle
+        case .checking:
+            return strings.updateCheckingSubtitle
+        case .upToDate(let latest, let checkedAt):
+            return strings.updateUpToDateSubtitle(latest: latest, time: Self.timeFormatter.string(from: checkedAt))
+        case .noReleasesYet(let checkedAt):
+            return strings.updateNoReleasesSubtitle(time: Self.timeFormatter.string(from: checkedAt))
+        case .available(let release):
+            let sizeText = release.primaryAsset.map {
+                ByteCountFormatter.string(fromByteCount: $0.size, countStyle: .file)
+            }
+            return strings.updateAvailableSubtitle(assetName: release.primaryAsset?.name, sizeText: sizeText)
+        case .downloading:
+            return strings.updateDownloadingSubtitle
+        case .readyToInstall:
+            return canSelfReplaceCurrentApp ? strings.updateReadySelfInstallSubtitle : strings.updateReadyManualSubtitle
+        case .installing:
+            return strings.updateInstallingSubtitle
+        case .failed(let error, _):
+            return strings.updateErrorMessage(error)
+        }
+    }
+
+    var primaryUpdateActionTitle: String? {
+        switch updateState {
+        case .available(let release):
+            guard release.primaryAsset != nil else { return strings.openReleasesPageButton }
+            return canSelfReplaceCurrentApp ? strings.downloadAndInstallButton : strings.downloadUpdateButton
+        case .readyToInstall:
+            return canSelfReplaceCurrentApp ? strings.installAndRelaunchButton : strings.openDownloadedInstallerButton
+        case .failed(_, let release) where release != nil:
+            return release?.primaryAsset != nil ? strings.downloadAndInstallButton : strings.openReleasesPageButton
+        case .idle, .checking, .upToDate, .noReleasesYet, .downloading, .installing, .failed:
+            return nil
+        }
+    }
+
+    func openGitHubReleasesPage() {
+        let targetURL = activeReleaseInfo?.htmlURL ?? AppMetadata.releasesPageURL
+        NSWorkspace.shared.open(targetURL)
+    }
+
+    func checkForUpdatesIfNeededForManualOpen() {
+        switch updateState {
+        case .idle, .failed(_, nil), .noReleasesYet:
+            checkForUpdates(manual: true)
+        case .upToDate(_, let checkedAt):
+            if Date().timeIntervalSince(checkedAt) > 60 {
+                checkForUpdates(manual: true)
+            }
+        case .checking, .available, .downloading, .readyToInstall, .installing, .failed(_, .some):
+            break
+        }
+    }
+
+    func checkForUpdates(manual: Bool) {
+        guard !isUpdateBusy else { return }
+        if case .readyToInstall(let release, let url) = updateState, !manual {
+            _ = (release, url)
+            return
+        }
+        updateState = .checking
+        updateTask?.cancel()
+        updateTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let release = try await self.updater.fetchLatestRelease()
+                let now = Date()
+                self.lastUpdateCheckDate = now
+                UserDefaults.standard.set(now.timeIntervalSince1970, forKey: DefaultsKey.lastUpdateCheckAt)
+
+                if self.isNewerRelease(release) {
+                    if let cachedURL = await self.updater.cachedInstallerURL(for: release) {
+                        self.updateState = .readyToInstall(release: release, fileURL: cachedURL)
+                    } else {
+                        self.updateState = .available(release: release)
+                    }
+                    if !manual {
+                        self.notifyUpdateAvailableIfAuthorized(release)
+                        if self.autoDownloadUpdates, release.primaryAsset != nil,
+                           case .available = self.updateState {
+                            await self.downloadRelease(release, autoInstall: false)
+                        }
+                    }
+                } else {
+                    self.updateState = .upToDate(latestVersion: release.displayVersion, checkedAt: now)
+                }
+            } catch let updateError as UpdateError {
+                let now = Date()
+                if updateError == .noReleasePublished {
+                    self.lastUpdateCheckDate = now
+                    UserDefaults.standard.set(now.timeIntervalSince1970, forKey: DefaultsKey.lastUpdateCheckAt)
+                    self.updateState = .noReleasesYet(checkedAt: now)
+                } else if manual {
+                    self.updateState = .failed(error: updateError, release: nil)
+                } else {
+                    self.updateState = .idle
+                }
+            } catch {
+                if manual {
+                    self.updateState = .failed(error: .networkError(error.localizedDescription), release: nil)
+                } else {
+                    self.updateState = .idle
+                }
+            }
+        }
+    }
+
+    func performPrimaryUpdateAction() {
+        switch updateState {
+        case .available(let release):
+            guard release.primaryAsset != nil else {
+                openGitHubReleasesPage()
+                return
+            }
+            updateTask?.cancel()
+            updateTask = Task { [weak self] in
+                await self?.downloadRelease(release, autoInstall: true)
+            }
+        case .readyToInstall(let release, let fileURL):
+            updateTask?.cancel()
+            updateTask = Task { [weak self] in
+                await self?.installRelease(release, installerURL: fileURL)
+            }
+        case .failed(_, let release):
+            if let release {
+                if release.primaryAsset != nil {
+                    updateTask?.cancel()
+                    updateTask = Task { [weak self] in
+                        await self?.downloadRelease(release, autoInstall: true)
+                    }
+                } else {
+                    openGitHubReleasesPage()
+                }
+            }
+        case .idle, .checking, .upToDate, .noReleasesYet, .downloading, .installing:
+            break
+        }
+    }
+
+    private func downloadRelease(_ release: ReleaseInfo, autoInstall: Bool) async {
+        guard let asset = release.primaryAsset else {
+            updateState = .failed(error: .noDownloadAsset, release: release)
+            return
+        }
+        updateState = .downloading(release: release, progress: 0, receivedBytes: 0, totalBytes: asset.size)
+        do {
+            let fileURL = try await updater.downloadAsset(asset, tag: release.tagName) { [weak self] progress, received, total in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if case .downloading = self.updateState {
+                        self.updateState = .downloading(
+                            release: release,
+                            progress: progress,
+                            receivedBytes: received,
+                            totalBytes: total
+                        )
+                    }
+                }
+            }
+            updateState = .readyToInstall(release: release, fileURL: fileURL)
+            if autoInstall {
+                await installRelease(release, installerURL: fileURL)
+            }
+        } catch let updateError as UpdateError {
+            updateState = .failed(error: updateError, release: release)
+        } catch {
+            updateState = .failed(error: .networkError(error.localizedDescription), release: release)
+        }
+    }
+
+    private func installRelease(_ release: ReleaseInfo, installerURL: URL) async {
+        updateState = .installing(release: release)
+        do {
+            let result = try await updater.installFromInstaller(
+                installerURL,
+                canSelfReplace: canSelfReplaceCurrentApp
+            )
+            switch result {
+            case .replacedAppAndReadyToRelaunch(let appPath):
+                launchDetachedAndTerminate(appPath: appPath)
+            case .openedInstallerForManualCopy(let openedURL):
+                NSWorkspace.shared.open(openedURL)
+                updateState = .failed(error: .installPermissionFallback(openedURL), release: release)
+            }
+        } catch let updateError as UpdateError {
+            if case .installPermissionFallback(let openedURL) = updateError {
+                NSWorkspace.shared.open(openedURL)
+            }
+            updateState = .failed(error: updateError, release: release)
+        } catch {
+            updateState = .failed(error: .installFailed(error.localizedDescription), release: release)
+        }
+    }
+
+    private func launchDetachedAndTerminate(appPath: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "sleep 0.6; open -n \"$1\"", "_", appPath]
+        try? process.run()
+        NSApplication.shared.terminate(nil)
+    }
+
+    private func isNewerRelease(_ release: ReleaseInfo) -> Bool {
+        if let remote = SemanticVersion(release.tagName),
+           let current = SemanticVersion(AppMetadata.version) {
+            return remote > current
+        }
+        let normalizedRemote = release.tagName.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+        return normalizedRemote != AppMetadata.version
+    }
+
+    private func scheduleInitialAutoUpdateCheck() {
+        guard autoCheckForUpdates else { return }
+        let checkInterval: TimeInterval = 12 * 3600
+        if let lastUpdateCheckDate, Date().timeIntervalSince(lastUpdateCheckDate) < checkInterval {
+            return
+        }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, self.autoCheckForUpdates else { return }
+            self.checkForUpdates(manual: false)
+        }
+    }
+
+    private func rescheduleUpdateTimer() {
+        updateCheckTimer?.invalidate()
+        guard autoCheckForUpdates else {
+            updateCheckTimer = nil
+            return
+        }
+        updateCheckTimer = Timer.scheduledTimer(withTimeInterval: 12 * 3600, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.autoCheckForUpdates else { return }
+                self.checkForUpdates(manual: false)
+            }
+        }
+    }
+
+    private func notifyUpdateAvailableIfAuthorized(_ release: ReleaseInfo) {
+        guard canSendNotifications else { return }
+        let lastNotified = UserDefaults.standard.string(forKey: DefaultsKey.lastNotifiedUpdateTag)
+        guard lastNotified != release.tagName else { return }
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in
+            guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                UserDefaults.standard.set(release.tagName, forKey: DefaultsKey.lastNotifiedUpdateTag)
+                let content = UNMutableNotificationContent()
+                content.title = self.strings.updateNotificationTitle
+                content.body = self.strings.updateNotificationBody(release.displayVersion)
+                content.sound = .default
+                let request = UNNotificationRequest(identifier: "mchose-update-available", content: content, trigger: nil)
+                try? await center.add(request)
+            }
+        }
+    }
+}
+
+// MARK: - GitHub Release Updater Service
+
+actor GitHubReleaseUpdater {
+    enum InstallResult: Sendable {
+        case replacedAppAndReadyToRelaunch(appPath: String)
+        case openedInstallerForManualCopy(openedURL: URL)
+    }
+
+    private struct GitHubReleasePayload: Decodable {
+        struct Asset: Decodable {
+            let name: String
+            let size: Int64
+            let browser_download_url: URL
+            let digest: String?
+        }
+
+        let tag_name: String
+        let name: String?
+        let body: String?
+        let html_url: URL
+        let draft: Bool
+        let prerelease: Bool
+        let assets: [Asset]
+    }
+
+    private var updatesCacheRoot: URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return caches.appendingPathComponent("MCHOSE Battery/Updates", isDirectory: true)
+    }
+
+    func fetchLatestRelease() async throws -> ReleaseInfo {
+        var request = URLRequest(url: AppMetadata.latestReleaseAPIURL)
+        request.timeoutInterval = 15
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("MCHOSE-Battery/\(AppMetadata.version)", forHTTPHeaderField: "User-Agent")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw UpdateError.networkError(error.localizedDescription)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw UpdateError.invalidPayload
+        }
+        switch http.statusCode {
+        case 200...299:
+            break
+        case 404:
+            throw UpdateError.noReleasePublished
+        case 403, 429:
+            throw UpdateError.rateLimited
+        default:
+            throw UpdateError.httpError(http.statusCode)
+        }
+
+        let payload: GitHubReleasePayload
+        do {
+            payload = try JSONDecoder().decode(GitHubReleasePayload.self, from: data)
+        } catch {
+            throw UpdateError.invalidPayload
+        }
+
+        let mappedAssets = payload.assets.map { asset -> GitHubReleaseAsset in
+            let sha256Hex: String?
+            if let digest = asset.digest, digest.lowercased().hasPrefix("sha256:") {
+                sha256Hex = String(digest.dropFirst("sha256:".count)).lowercased()
+            } else {
+                sha256Hex = nil
+            }
+            return GitHubReleaseAsset(
+                name: asset.name,
+                size: asset.size,
+                downloadURL: asset.browser_download_url,
+                sha256Hex: sha256Hex
+            )
+        }
+        let chosenAsset = mappedAssets.first(where: { $0.isDMG }) ?? mappedAssets.first(where: { $0.isZIP })
+        let displayVer = payload.tag_name.hasPrefix("v") || payload.tag_name.hasPrefix("V")
+            ? payload.tag_name
+            : "v\(payload.tag_name)"
+
+        return ReleaseInfo(
+            tagName: payload.tag_name,
+            displayVersion: displayVer,
+            notes: (payload.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            htmlURL: payload.html_url,
+            primaryAsset: chosenAsset
+        )
+    }
+
+    func cachedInstallerURL(for release: ReleaseInfo) -> URL? {
+        guard let asset = release.primaryAsset else { return nil }
+        let target = installerDestination(tag: release.tagName, fileName: asset.name)
+        return verifyFile(at: target, asset: asset) ? target : nil
+    }
+
+    func downloadAsset(
+        _ asset: GitHubReleaseAsset,
+        tag: String,
+        onProgress: @Sendable (Double, Int64, Int64) -> Void
+    ) async throws -> URL {
+        let targetURL = installerDestination(tag: tag, fileName: asset.name)
+        if verifyFile(at: targetURL, asset: asset) {
+            return targetURL
+        }
+
+        try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let partURL = targetURL.appendingPathExtension("part")
+        try? FileManager.default.removeItem(at: partURL)
+
+        var request = URLRequest(url: asset.downloadURL)
+        request.timeoutInterval = 120
+        request.setValue("MCHOSE-Battery/\(AppMetadata.version)", forHTTPHeaderField: "User-Agent")
+
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw UpdateError.httpError(code)
+        }
+
+        let expectedTotal = asset.size > 0 ? asset.size : max(0, response.expectedContentLength)
+        FileManager.default.createFile(atPath: partURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: partURL)
+        var received: Int64 = 0
+        var buffer = [UInt8]()
+        buffer.reserveCapacity(65_536)
+        var lastReportedBytes: Int64 = 0
+
+        do {
+            for try await byte in bytes {
+                try Task.checkCancellation()
+                buffer.append(byte)
+                if buffer.count >= 65_536 {
+                    try handle.write(contentsOf: buffer)
+                    received += Int64(buffer.count)
+                    buffer.removeAll(keepingCapacity: true)
+                    if received - lastReportedBytes >= 65_536 {
+                        lastReportedBytes = received
+                        let progress = expectedTotal > 0 ? min(1.0, Double(received) / Double(expectedTotal)) : 0
+                        onProgress(progress, received, expectedTotal)
+                    }
+                }
+            }
+            if !buffer.isEmpty {
+                try handle.write(contentsOf: buffer)
+                received += Int64(buffer.count)
+            }
+            try handle.close()
+        } catch {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: partURL)
+            throw error
+        }
+
+        onProgress(1.0, received, expectedTotal > 0 ? expectedTotal : received)
+
+        guard verifyFile(at: partURL, asset: asset) else {
+            try? FileManager.default.removeItem(at: partURL)
+            throw UpdateError.downloadVerificationFailed
+        }
+
+        try? FileManager.default.removeItem(at: targetURL)
+        try FileManager.default.moveItem(at: partURL, to: targetURL)
+        return targetURL
+    }
+
+    func installFromInstaller(_ installerURL: URL, canSelfReplace: Bool) async throws -> InstallResult {
+        guard canSelfReplace else {
+            let openedURL = copyToDownloadsIfPossible(installerURL)
+            return .openedInstallerForManualCopy(openedURL: openedURL)
+        }
+
+        let currentAppURL = Bundle.main.bundleURL
+        let parentDir = currentAppURL.deletingLastPathComponent()
+        let lowerName = installerURL.lastPathComponent.lowercased()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mchose-update-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        var attachedMountPoint: URL?
+        defer {
+            if let mountPoint = attachedMountPoint {
+                _ = runProcess("/usr/bin/hdiutil", ["detach", mountPoint.path, "-quiet"])
+            }
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let searchRoot: URL
+        if lowerName.hasSuffix(".dmg") {
+            let mountPoint = tempDir.appendingPathComponent("mount", isDirectory: true)
+            try FileManager.default.createDirectory(at: mountPoint, withIntermediateDirectories: true)
+            let attach = runProcess("/usr/bin/hdiutil", [
+                "attach", installerURL.path,
+                "-nobrowse", "-readonly", "-noverify",
+                "-mountpoint", mountPoint.path
+            ])
+            guard attach.status == 0 else {
+                let opened = copyToDownloadsIfPossible(installerURL)
+                throw UpdateError.installPermissionFallback(opened)
+            }
+            attachedMountPoint = mountPoint
+            searchRoot = mountPoint
+        } else if lowerName.hasSuffix(".zip") {
+            let extractDir = tempDir.appendingPathComponent("extract", isDirectory: true)
+            try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+            let unzip = runProcess("/usr/bin/ditto", ["-x", "-k", installerURL.path, extractDir.path])
+            guard unzip.status == 0 else {
+                throw UpdateError.installFailed(unzip.output)
+            }
+            searchRoot = extractDir
+        } else {
+            let opened = copyToDownloadsIfPossible(installerURL)
+            return .openedInstallerForManualCopy(openedURL: opened)
+        }
+
+        guard let sourceAppURL = findAppBundle(in: searchRoot) else {
+            throw UpdateError.installFailed("No .app bundle found inside update archive.")
+        }
+
+        let expectedBundleID = Bundle.main.bundleIdentifier ?? "local.mchose.battery"
+        if let newBundleID = Bundle(url: sourceAppURL)?.bundleIdentifier, newBundleID != expectedBundleID {
+            throw UpdateError.installFailed("Bundle identifier mismatch (\(newBundleID)).")
+        }
+
+        let stagedAppURL = parentDir.appendingPathComponent(".MCHOSE-Battery-update-\(UUID().uuidString).app", isDirectory: true)
+        let copyResult = runProcess("/usr/bin/ditto", [sourceAppURL.path, stagedAppURL.path])
+        guard copyResult.status == 0 else {
+            try? FileManager.default.removeItem(at: stagedAppURL)
+            let opened = copyToDownloadsIfPossible(installerURL)
+            throw UpdateError.installPermissionFallback(opened)
+        }
+
+        do {
+            try FileManager.default.trashItem(at: currentAppURL, resultingItemURL: nil)
+            try FileManager.default.moveItem(at: stagedAppURL, to: currentAppURL)
+        } catch {
+            try? FileManager.default.removeItem(at: stagedAppURL)
+            let opened = copyToDownloadsIfPossible(installerURL)
+            throw UpdateError.installPermissionFallback(opened)
+        }
+
+        try? FileManager.default.removeItem(at: installerURL.deletingLastPathComponent())
+        return .replacedAppAndReadyToRelaunch(appPath: currentAppURL.path)
+    }
+
+    private func installerDestination(tag: String, fileName: String) -> URL {
+        let safeTag = tag.replacingOccurrences(of: "/", with: "_")
+        let safeName = URL(fileURLWithPath: fileName).lastPathComponent
+        return updatesCacheRoot
+            .appendingPathComponent(safeTag, isDirectory: true)
+            .appendingPathComponent(safeName)
+    }
+
+    private func verifyFile(at url: URL, asset: GitHubReleaseAsset) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let fileSize = attrs[.size] as? Int64,
+              fileSize > 0 else {
+            return false
+        }
+        if asset.size > 0 && fileSize != asset.size {
+            return false
+        }
+        if let expectedSHA = asset.sha256Hex,
+           let actualSHA = sha256Hex(of: url),
+           actualSHA != expectedSHA {
+            return false
+        }
+        return true
+    }
+
+    private func sha256Hex(of url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = (try? handle.read(upToCount: 65_536)) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func copyToDownloadsIfPossible(_ sourceURL: URL) -> URL {
+        if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            let dest = downloads.appendingPathComponent(sourceURL.lastPathComponent)
+            try? FileManager.default.removeItem(at: dest)
+            if (try? FileManager.default.copyItem(at: sourceURL, to: dest)) != nil {
+                return dest
+            }
+        }
+        return sourceURL
+    }
+
+    private func findAppBundle(in root: URL) -> URL? {
+        let preferred = root.appendingPathComponent("MCHOSE Battery.app", isDirectory: true)
+        if FileManager.default.fileExists(atPath: preferred.path) {
+            return preferred
+        }
+        let contents = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        return contents.first(where: { $0.pathExtension.lowercased() == "app" })
+    }
+
+    private func runProcess(_ executablePath: String, _ arguments: [String]) -> (status: Int32, output: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do {
+            try process.run()
+            process.waitUntilExit()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let output = String(data: data, encoding: .utf8) ?? ""
+            return (process.terminationStatus, output)
+        } catch {
+            return (-1, error.localizedDescription)
+        }
+    }
 }
 
 // MARK: - HID Hotplug Monitor
@@ -1096,13 +3208,20 @@ final class BatteryModel: ObservableObject {
 final class HIDHotplugMonitor {
     private let vendorID: Int
     private let usagePages: [Int]
-    private let onChange: () -> Void
+    private let onAttach: () -> Void
+    private let onRemove: () -> Void
     private var manager: IOHIDManager?
 
-    init(vendorID: Int, usagePages: [Int], onChange: @escaping () -> Void) {
+    init(
+        vendorID: Int,
+        usagePages: [Int],
+        onAttach: @escaping () -> Void,
+        onRemove: @escaping () -> Void
+    ) {
         self.vendorID = vendorID
         self.usagePages = usagePages
-        self.onChange = onChange
+        self.onAttach = onAttach
+        self.onRemove = onRemove
     }
 
     func start() {
@@ -1117,13 +3236,18 @@ final class HIDHotplugMonitor {
         IOHIDManagerSetDeviceMatchingMultiple(hidManager, criteria as CFArray)
 
         let context = Unmanaged.passUnretained(self).toOpaque()
-        let callback: IOHIDDeviceCallback = { context, _, _, _ in
+        let attachCallback: IOHIDDeviceCallback = { context, _, _, _ in
             guard let context else { return }
             let monitor = Unmanaged<HIDHotplugMonitor>.fromOpaque(context).takeUnretainedValue()
-            monitor.onChange()
+            monitor.onAttach()
         }
-        IOHIDManagerRegisterDeviceMatchingCallback(hidManager, callback, context)
-        IOHIDManagerRegisterDeviceRemovalCallback(hidManager, callback, context)
+        let removeCallback: IOHIDDeviceCallback = { context, _, _, _ in
+            guard let context else { return }
+            let monitor = Unmanaged<HIDHotplugMonitor>.fromOpaque(context).takeUnretainedValue()
+            monitor.onRemove()
+        }
+        IOHIDManagerRegisterDeviceMatchingCallback(hidManager, attachCallback, context)
+        IOHIDManagerRegisterDeviceRemovalCallback(hidManager, removeCallback, context)
         IOHIDManagerScheduleWithRunLoop(hidManager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
 
         guard IOHIDManagerOpen(hidManager, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
@@ -1143,11 +3267,17 @@ final class HIDHotplugMonitor {
 
 // MARK: - HID Scanner
 
+enum ProbeOutcome: Sendable {
+    case noDevice
+    case success(level: Int, charging: Bool, latencyMs: Double, attempts: Int)
+    case echoWithoutData(latencyMs: Double)
+    case error(reason: String, latencyMs: Double)
+}
+
 struct ScanResult: Sendable {
     let matches: [String]
-    let batteryLevel: Int?
-    let charging: Bool
     let shortDeviceID: String?
+    let probeOutcome: ProbeOutcome
 }
 
 /// Queries vendor HID collections for MCHOSE A7 Pro battery status without touching mouse/keyboard TCC interfaces.
@@ -1170,7 +3300,16 @@ actor HIDScanner {
         logURL = support.appendingPathComponent("hid-diagnostics.log")
     }
 
-    func scan() async -> ScanResult {
+    func logEvent(_ message: String) {
+        append("[\(ISO8601DateFormatter().string(from: Date()))] \(message)")
+    }
+
+    func logStabilitySummary(activeCount: Int, lossPct: Int, avgLatencyMs: Double?, usbDrops: Int) {
+        let avgText = avgLatencyMs.map { String(format: "%.1f ms", $0) } ?? "n/a"
+        logEvent("Stability test finished: active=\(activeCount) loss=\(lossPct)% avg=\(avgText) usbDrops=\(usbDrops)")
+    }
+
+    func scan(logDetails: Bool = true) async -> ScanResult {
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         let criteria: [[String: Any]] = vendorUsagePages.map { usagePage in
             [
@@ -1181,8 +3320,9 @@ actor HIDScanner {
         IOHIDManagerSetDeviceMatchingMultiple(manager, criteria as CFArray)
         let openStatus = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         guard openStatus == kIOReturnSuccess else {
-            append(String(format: "HID scan failed: manager open failed (0x%08X)", openStatus))
-            return ScanResult(matches: [], batteryLevel: nil, charging: false, shortDeviceID: nil)
+            let reason = String(format: "HID manager open failed (0x%08X)", openStatus)
+            if logDetails { append(reason) }
+            return ScanResult(matches: [], shortDeviceID: nil, probeOutcome: .error(reason: reason, latencyMs: 0))
         }
         defer { IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone)) }
 
@@ -1190,9 +3330,8 @@ actor HIDScanner {
 
         var seenServices = Set<io_service_t>()
         var lines: [String] = []
-        var batteryLevel: Int?
-        var charging = false
         var shortDeviceID: String?
+        var bestOutcome: ProbeOutcome = .noDevice
 
         for device in devices {
             let service = IOHIDDeviceGetService(device)
@@ -1224,29 +3363,46 @@ actor HIDScanner {
                 }
                 describeElements(device, label: product)
             }
-            if match, let reading = await readBattery(device) {
-                batteryLevel = reading.level
-                charging = reading.charging
-                append("A7 Pro battery read: \(reading.level)% charging=\(reading.charging)")
+            if match {
+                let outcome = await readBattery(device, logDetails: logDetails)
+                switch outcome {
+                case .success(let level, let charging, let latencyMs, let attempts):
+                    bestOutcome = outcome
+                    if logDetails {
+                        append(String(format: "A7 Pro battery read: %d%% charging=%@ (%.1f ms, attempt=%d)",
+                                      level, charging.description, latencyMs, attempts))
+                    }
+                case .echoWithoutData, .error:
+                    if case .success = bestOutcome {
+                        break
+                    }
+                    bestOutcome = outcome
+                case .noDevice:
+                    break
+                }
             }
         }
 
-        append("--- Scan \(ISO8601DateFormatter().string(from: Date())) ---")
-        if lines.isEmpty { append("No devices found for VID 0x5253") }
-        lines.forEach(append)
+        if logDetails {
+            append("--- Scan \(ISO8601DateFormatter().string(from: Date())) ---")
+            if lines.isEmpty { append("No devices found for VID 0x5253") }
+            lines.forEach(append)
+        }
         return ScanResult(
             matches: lines.filter { $0.contains("candidate") },
-            batteryLevel: batteryLevel,
-            charging: charging,
-            shortDeviceID: shortDeviceID
+            shortDeviceID: shortDeviceID,
+            probeOutcome: bestOutcome
         )
     }
 
-    private func readBattery(_ device: IOHIDDevice) async -> (level: Int, charging: Bool)? {
+    private func readBattery(_ device: IOHIDDevice, logDetails: Bool) async -> ProbeOutcome {
+        let startTime = CFAbsoluteTimeGetCurrent()
         let openStatus = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
         guard openStatus == kIOReturnSuccess else {
-            append(String(format: "A7 Pro open failed (0x%08X)", openStatus))
-            return nil
+            let elapsed = (CFAbsoluteTimeGetCurrent() - startTime) * 1000.0
+            let msg = String(format: "A7 Pro open failed (0x%08X)", openStatus)
+            if logDetails { append(msg) }
+            return .error(reason: msg, latencyMs: elapsed)
         }
         defer { IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone)) }
 
@@ -1259,8 +3415,10 @@ actor HIDScanner {
             IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, 0x11, buffer.baseAddress!, buffer.count)
         }
         guard setResult == kIOReturnSuccess else {
-            append(String(format: "Feature 0x11/0x06 request failed: 0x%08X", setResult))
-            return nil
+            let elapsed = (CFAbsoluteTimeGetCurrent() - startTime) * 1000.0
+            let msg = String(format: "Feature 0x11/0x06 request failed: 0x%08X", setResult)
+            if logDetails { append(msg) }
+            return .error(reason: msg, latencyMs: elapsed)
         }
 
         var response = [UInt8](repeating: 0, count: 21)
@@ -1268,8 +3426,8 @@ actor HIDScanner {
         var getResult: IOReturn = kIOReturnError
         var sawEchoWithoutData = false
 
-        for _ in 0..<4 {
-            try? await Task.sleep(nanoseconds: 25_000_000)
+        for attempt in 1...25 {
+            try? await Task.sleep(nanoseconds: 4_000_000)
             length = response.count
             getResult = response.withUnsafeMutableBufferPointer { buffer in
                 IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, 0x11, buffer.baseAddress!, &length)
@@ -1293,18 +3451,24 @@ actor HIDScanner {
             }
             let level = Int(decoded[9])
             guard (0...100).contains(level) else {
-                append("Battery value out of range: \(level)")
-                return nil
+                let elapsed = (CFAbsoluteTimeGetCurrent() - startTime) * 1000.0
+                let msg = "Battery value out of range: \(level)"
+                if logDetails { append(msg) }
+                return .error(reason: msg, latencyMs: elapsed)
             }
-            return (level, decoded[10] != 0)
+            let elapsed = (CFAbsoluteTimeGetCurrent() - startTime) * 1000.0
+            return .success(level: level, charging: decoded[10] != 0, latencyMs: elapsed, attempts: attempt)
         }
 
+        let elapsed = (CFAbsoluteTimeGetCurrent() - startTime) * 1000.0
         if sawEchoWithoutData {
-            append("A7 Pro battery unavailable yet (mouse may be asleep)")
+            if logDetails { append("A7 Pro battery unavailable yet (mouse may be asleep)") }
+            return .echoWithoutData(latencyMs: elapsed)
         } else {
-            append(String(format: "Feature 0x11 response invalid/timeout: result=0x%08X length=%d", getResult, length))
+            let msg = String(format: "Feature 0x11 response invalid/timeout: result=0x%08X length=%d", getResult, length)
+            if logDetails { append(msg) }
+            return .error(reason: msg, latencyMs: elapsed)
         }
-        return nil
     }
 
     private func describeElements(_ device: IOHIDDevice, label: String) {
